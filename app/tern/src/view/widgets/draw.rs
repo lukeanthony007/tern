@@ -431,12 +431,14 @@ fn graph(series: &[f32]) -> (String, String) {
 #[derive(Clone)]
 struct SegmentCmd(String);
 
-/// The bar widget, not a gallery preview, consumes plugin commands.
+/// The bar's widget (outside its editor) or an inline one, not a gallery
+/// preview, consumes plugin commands.
 pub fn attach(doc: &mut Document, host: NodeId) {
-	doc.on_action::<SegmentCmd>(host, |doc, act| {
+	doc.on_action::<SegmentCmd>(host, move |doc, act| {
 		let cmd = act.0.clone();
+		let inline = doc.closest(host, ".su-widget").is_some();
 		crate::view::defer(doc, move |app| {
-			if !super::editing(app) {
+			if inline || !super::editing(app) {
 				super::act(app, &Act::Command(cmd));
 			}
 		});
@@ -463,7 +465,7 @@ pub fn segments_into(doc: &mut Document, host: NodeId, segments: &[Segment]) {
 					on:click={move |doc, ev| {
 						// A preview belongs to its gallery button; only the live
 						// widget can take that button's click for a command.
-						if doc.closest(host, "#widgetbar:not(.editing)").is_none() {
+						if doc.closest(host, "#widgetbar:not(.editing), .su-widget").is_none() {
 							return;
 						}
 						if let Some(command) = doc.attr(ev.current, "title").and_then(|v| v.text()) {

@@ -54,6 +54,24 @@ There is no separate completion or pending-wait field.
 | `layout rail\|float\|tiles\|studio` | Switches the window layout. |
 | `surfaces <json...>` | Reframe Tiles in place with a `settings.json` list, for example `surfaces [{"kind":"tabs","edge":"left"},{"kind":"actions","edge":"bottom","floating":true,"commands":["split_right","zoom"]}]`. `surfaces []` hides the strips. `surfaces default` restores Tern's own frame. |
 
+A surface can also take a tree of components. For example, this moves the
+session list and a Files button into a resizable right rail. The lower
+ornament floats without shrinking the terminal grid:
+
+```text
+surfaces [{"kind":"rail","edge":"right","width":220,"children":[{"kind":"sessions"},{"kind":"divider"},{"kind":"command","id":"files","label":"Files"}]},{"kind":"ornament","edge":"bottom","children":[{"kind":"prompt"},{"kind":"voice"}]}]
+```
+
+Use `bar` with `start`, `center`, and `end` lists for a horizontal strip,
+or `rail` and `ornament` with `children`. Lists accept `command` (`id` and
+optional `label`), `widget` (`id` and optional `style`), `text` (`text`),
+`group` (`axis` of `row` or `column` and `children`), `spacer`, `divider`,
+`switcher`, `breadcrumbs`, `sessions`, `projects`, `search`, `prompt`, and
+`voice`. A rail's inner edge drags; double-click it or press Home on the
+grip to restore the declared width. A bar can set `size` to `compact`, an
+ornament `material` to `solid`. `tern --surface-api` reports `tern-surfaces/2`
+for a build with these components.
+
 Layout names are case-insensitive. Pane and tab operations settle after
 visible shell prompts are ready; a newly opened shell can therefore delay the
 next command. `resize` here changes a pane, not the window's viewport: see

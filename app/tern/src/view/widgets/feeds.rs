@@ -208,20 +208,21 @@ impl Feeds {
 	}
 }
 
-/// What the bar (and the editor, for its previews) needs fed now.
+/// What the bar (and the editor, for its previews) and the inline widgets
+/// need fed now.
 fn needs(app: &Tern) -> Needs {
-	if !super::has_bar(app) {
-		return Needs::default();
-	}
-	if super::editing(app) {
+	let bar = super::has_bar(app);
+	if bar && super::editing(app) {
 		return Needs { vitals: true, usage: true, clock: true };
 	}
 	// Put away, the bar shows nothing to feed.
-	if app.session.settings.widgets_hidden {
-		return Needs::default();
-	}
+	let list = if bar && !app.session.settings.widgets_hidden {
+		app.session.settings.widgets.as_slice()
+	} else {
+		&[]
+	};
 	let mut needs = Needs::default();
-	for w in &app.session.settings.widgets {
+	for w in list.iter().chain(super::inline(app).map(|w| &w.placed)) {
 		match w.kind() {
 			Some(Kind::Builtin(Builtin::Clock)) => needs.clock = true,
 			Some(Kind::Builtin(b)) if b.metered() => needs.vitals = true,
@@ -645,5 +646,42 @@ mod tests {
 		app.render();
 		super::super::sync(&mut app);
 		assert!(app.widgets.feeds.tick.is_some());
+	}
+
+	/// Widgets a surface places draw and update with no widget bar, each
+	/// copy from the one feed, and the feed stops once their hosts leave.
+	#[test]
+	fn inline_widgets_update_without_the_bar_and_stop_feeding_when_removed() {
+		let mut app = Tern::new(Session::new(Settings::default(), PathBuf::from("/tmp"), true));
+		app.ui.set_viewport(1280.0, 800.0, 1.0);
+		app.render();
+		let now = stencil_time::clock::now();
+		app.widgets.feeds.fixture(now);
+		let body = app.ui.body();
+		let hosts = [0, 1].map(|_| {
+			let host = app.ui.create(stencil_ui::Tag::Div);
+			app.ui.append(body, host);
+			super::super::mount_inline(&mut app, host, Placed::new("usage:anthropic"));
+			host
+		});
+		super::super::sync(&mut app);
+		assert!(!app.ui.has_class(app.ui.root(), "tn-widgets"), "no bar shows");
+		assert!(app.widgets.feeds.tick.is_some(), "the countdown ticks");
+		let before = hosts.map(|host| {
+			assert!(app.ui.has_class(host, "su-widget") && !app.ui.has_class(host, "empty"));
+			app.ui.text_content(host)
+		});
+		assert!(!before[0].is_empty());
+		app.widgets.feeds.usage =
+			Some(crate::usage::fixture(now - jiff::SignedDuration::from_mins(2)));
+		super::super::sync(&mut app);
+		for (host, before) in hosts.into_iter().zip(before) {
+			assert_ne!(app.ui.text_content(host), before, "each copy shows the new report");
+		}
+		for host in hosts {
+			app.ui.remove(host);
+		}
+		super::super::poll(&mut app);
+		assert!(app.widgets.feeds.tick.is_none(), "nothing left to tick for");
 	}
 }

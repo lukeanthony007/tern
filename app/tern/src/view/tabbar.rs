@@ -1016,9 +1016,8 @@ pub fn escape_chrome(app: &mut Tern) -> bool {
 	on_chrome
 }
 
-/// The window chrome controls: the tab bar, widget bar, tab column, the pane
-/// headers and the window controls.
-const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl";
+/// The window chrome controls, including user-composed surfaces.
+const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl,.su-container,.tn-action-dock";
 
 /// Whether the keyboard moved focus to a shown window chrome control
 /// (Focus tab list, Tab): a press focuses one without `:focus-visible`.
@@ -1034,7 +1033,7 @@ pub fn keyed_on_chrome(app: &mut Tern) -> bool {
 /// A wheel over a strip whose tabs overflow it sideways scrolls it sideways
 /// with its vertical travel too (a mouse wheel, a Magic Mouse, a trackpad
 /// swiping up or down), as browsers' tab strips do.
-fn sideways(doc: &mut Document, ev: &mut Event) {
+pub(super) fn sideways(doc: &mut Document, ev: &mut Event) {
 	let d = ev.delta;
 	if d.y != 0.0 && doc.user_scrollable(ev.current)[0] {
 		ev.delta = stencil_ui::gfx::Vec2::new(d.x + d.y, 0.0);

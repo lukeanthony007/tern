@@ -233,7 +233,8 @@ pub fn has_card(placed: &Placed) -> bool {
 	}
 }
 
-/// Listens on the bar (`#widgetbar`) for the pointer resting on a widget.
+/// Listens on the bar (`#widgetbar`) for the pointer resting on a widget;
+/// the cards' timers run on it.
 pub fn attach(doc: &mut Document, bar: NodeId) {
 	doc.on_action::<CardsTimerAction>(bar, |doc, act| {
 		let act = *act;
@@ -245,8 +246,14 @@ pub fn attach(doc: &mut Document, bar: NodeId) {
 		});
 		true
 	});
-	doc.on(bar, EventKind::PointerMove, moved);
-	doc.on(bar, EventKind::PointerLeave, |doc, _| {
+	listen(doc, bar);
+}
+
+/// Listens on `node` (the bar, or an inline widget's host) for the pointer
+/// resting on a widget in it.
+pub fn listen(doc: &mut Document, node: NodeId) {
+	doc.on(node, EventKind::PointerMove, moved);
+	doc.on(node, EventKind::PointerLeave, |doc, _| {
 		crate::view::defer(doc, follow);
 	});
 }
@@ -279,14 +286,27 @@ fn follow(app: &mut Tern) {
 	});
 }
 
-/// Whether no card may show: the editor or a menu is open, or the window
-/// has no bar ([`super::has_bar`]), an empty one, or one put away.
+/// Whether no card may show: the editor or a menu is open.
 fn blocked(app: &Tern) -> bool {
-	super::editing(app)
-		|| super::super::menus::is_open(app)
-		|| !super::has_bar(app)
+	super::editing(app) || super::super::menus::is_open(app)
+}
+
+/// Whether the bar's widgets show no card: the window has no bar
+/// ([`super::has_bar`]), an empty one, or one put away.
+fn bar_away(app: &Tern) -> bool {
+	!super::has_bar(app)
 		|| app.session.settings.widgets.is_empty()
 		|| app.session.settings.widgets_hidden
+}
+
+/// Whether widget element `root` may show its card: an inline widget's
+/// while it is in the document, a bar slot's while the bar shows.
+fn may_show(app: &Tern, root: NodeId) -> bool {
+	if super::index_of(app, root).is_some() {
+		!bar_away(app)
+	} else {
+		app.ui.is_attached(root)
+	}
 }
 
 /// What the pointer is over.
@@ -299,8 +319,8 @@ enum Under {
 	Away,
 }
 
-/// What the pointer is over: the card, a widget of the bar with a card, or
-/// anything else.
+/// What the pointer is over: the card, a widget (the bar's or an inline one)
+/// with a card, or anything else.
 fn under(app: &Tern) -> Under {
 	// Each surface asks about its own subtree: the card, then the widgets
 	// with a card, never the whole window's hover chain.
@@ -310,9 +330,29 @@ fn under(app: &Tern) -> Under {
 	{
 		return Under::Card;
 	}
-	super::slots(app)
+	let bar = super::slots(app).filter(|_| !bar_away(app));
+	bar.chain(super::inline(app).map(|w| w.root))
 		.find(|&root| app.ui.has_class(root, "carded") && app.ui.hovered_within(root).is_some())
 		.map_or(Under::Away, Under::Slot)
+}
+
+/// The side widget `root`'s card opens on: away from the window's edge the
+/// widget sits nearest (above the bar along the foot, beside a rail).
+fn side(app: &mut Tern, root: NodeId) -> Side {
+	if super::index_of(app, root).is_some() {
+		return if super::at_top(app) { Side::Below } else { Side::Above };
+	}
+	let r = app.ui.rect(root).raw();
+	let view = app.ui.viewport;
+	[
+		(r.y, Side::Below),
+		(view.h - (r.y + r.h), Side::Above),
+		(r.x, Side::Right),
+		(view.w - (r.x + r.w), Side::Left),
+	]
+	.into_iter()
+	.min_by(|a, b| a.0.total_cmp(&b.0))
+	.map_or(Side::Above, |(_, side)| side)
 }
 
 /// Brings the card up to where the pointer is (see the module docs):
@@ -365,7 +405,7 @@ fn settle(app: &mut Tern) {
 /// the one showing; it rises in unless it replaces one.
 fn show(app: &mut Tern, key: NodeId, pinned: bool) {
 	let root = key;
-	let Some(at) = super::index_of(app, root) else {
+	let Some(placed) = super::placed(app, root).cloned() else {
 		return;
 	};
 	let Some(host) = tern_plugins::replica::slots::resolve(
@@ -375,20 +415,18 @@ fn show(app: &mut Tern, key: NodeId, pinned: bool) {
 	) else {
 		return;
 	};
-	let placed = &app.session.settings.widgets[at];
-	let Some(content) = card(placed) else { return };
+	let Some(content) = card(&placed) else { return };
 	let warm = app.widgets.cards.active.is_some();
 	close(app);
-	let placed = &app.session.settings.widgets[at];
-	let top = super::at_top(app);
-	let name = super::name(app, placed);
+	let side = side(app, root);
+	let name = super::name(app, &placed);
 	// The card belongs to the widget: it mounts in the widget's noninteractive
 	// container (beside `.wg`, so the dialog is never nested in the widget
 	// button) and is presented in the regular top layer, anchored at the
 	// slot, so its viewport geometry is unchanged.
 	let Some(handle) = Popover::new()
 		.anchor(PopoverAnchor::Node(root))
-		.prefer(if top { Side::Below } else { Side::Above })
+		.prefer(side)
 		.dismiss(PopoverDismiss::Light { invoker: Some(root) })
 		.role("dialog", name)
 		.open_with(&mut app.ui, PopoverOwner::Node(host), move |doc| {
@@ -401,7 +439,7 @@ fn show(app: &mut Tern, key: NodeId, pinned: bool) {
 	};
 	let doc = &mut app.ui;
 	doc.add_class(handle.root, "wgc");
-	attach_skin(doc, handle.root, placed);
+	attach_skin(doc, handle.root, &placed);
 	doc.set_state(handle.root, Some(content));
 	if let Some(Kind::Plugin { plugin, widget }) = placed.kind() {
 		let (plugin, widget) = (plugin.to_owned(), widget.to_owned());
@@ -425,7 +463,7 @@ fn show(app: &mut Tern, key: NodeId, pinned: bool) {
 			true
 		});
 	}
-	doc.set_attr(handle.root, "data-widget", placed.id.clone());
+	doc.set_attr(handle.root, "data-widget", placed.id);
 	doc.on(handle.root, EventKind::PointerMove, moved);
 	doc.on(handle.root, EventKind::PointerLeave, |doc, _| {
 		crate::view::defer(doc, follow);
@@ -435,9 +473,15 @@ fn show(app: &mut Tern, key: NodeId, pinned: bool) {
 	HoverWatch::<NodeId>::suppress_tooltip(doc, root, true);
 	doc.set_aim_host(handle.root, Some(root));
 	if !warm {
+		let (x, y) = match side {
+			Side::Below => (0.0, -4.0),
+			Side::Above => (0.0, 4.0),
+			Side::Right => (-4.0, 0.0),
+			Side::Left => (4.0, 0.0),
+		};
 		let rise = vec![
 			Keyframe::new()
-				.set(Property::Transform, Transform::translate(0.0, if top { -4.0 } else { 4.0 }))
+				.set(Property::Transform, Transform::translate(x, y))
 				.set(Property::Opacity, 0.0_f32),
 			Keyframe::new()
 				.set(Property::Transform, Transform::translate(0.0, 0.0))
@@ -498,7 +542,8 @@ pub fn toggle(app: &mut Tern, key: NodeId) {
 /// Pins the card of the first matching visible widget.
 #[cfg(native)]
 pub fn open(app: &mut Tern, id: &str) -> bool {
-	let key = super::slots(app).find(|&node| {
+	let inline: Vec<_> = super::inline(app).map(|w| w.root).collect();
+	let key = super::slots(app).chain(inline).find(|&node| {
 		app.ui.has_class(node, "carded")
 			&& !app.ui.has_class(node, "blank")
 			&& app
@@ -525,8 +570,7 @@ pub fn open(app: &mut Tern, id: &str) -> bool {
 /// The id of the widget whose card shows.
 pub fn shown(app: &Tern) -> Option<&str> {
 	let (root, _) = app.widgets.cards.active?;
-	let at = super::index_of(app, root)?;
-	Some(&app.session.settings.widgets.get(at)?.id)
+	Some(&super::placed(app, root)?.id)
 }
 
 #[cfg(native)]
@@ -565,7 +609,11 @@ pub(super) fn sync(app: &mut Tern) {
 	let Some((root, handle)) = app.widgets.cards.active else {
 		return;
 	};
-	if !app.ui.contains(root) || !app.ui.contains(handle.root) || blocked(app) {
+	if !app.ui.contains(root)
+		|| !app.ui.contains(handle.root)
+		|| blocked(app)
+		|| !may_show(app, root)
+	{
 		close(app);
 		app.widgets.cards.watch.clear();
 	}

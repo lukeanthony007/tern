@@ -7,11 +7,30 @@
    tinted by `data-level` (`warn`, `bad`) as they fill and by `data-tone`
    for plugins'. `.on` widgets answer a click. A blank one (nothing yet, or
    a widget this build lacks) hides outside the editor. `spacer` takes the
-   row's slack. */
+   row's slack.
+
+   A surface's own widget (a bar's, a rail's or an ornament's item) sits in
+   its host, `.su-widget`: the bar's type and ink, gone while the widget
+   shows nothing (`.empty`), a flexible space taking its row's slack. */
 
 @layer defaults;
 
-@scope (#widgetbar, .wg-pv, .wg-ghost) {
+@scope (#widgetbar, .wg-pv, .wg-ghost, .su-widget) {
+	:scope.su-widget {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		font: 12px var(--sans);
+		color: var(--t4);
+		white-space: nowrap;
+		font-variant-numeric: tabular-nums;
+		&.empty {
+			display: none;
+		}
+		&:has(> .wg[data-widget='spacer']) {
+			flex: 1;
+		}
+	}
 	.wg-row {
 		flex: 1;
 		display: flex;

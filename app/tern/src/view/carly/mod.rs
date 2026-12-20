@@ -1837,6 +1837,19 @@ fn stop(app: &mut Tern) {
 	poll(app);
 }
 
+/// A surface microphone uses the same voice session as the assistant's pill.
+/// Open without `summon`: its voice-on-open preference would toggle twice.
+pub(super) fn surface_voice(app: &mut Tern) {
+	if thinks_here(app) {
+		open(app);
+		toggle_voice(app);
+	}
+}
+
+pub(super) const fn voice_on(app: &Tern) -> bool {
+	app.carly.voice.on
+}
+
 /// The microphone: starts or stops the realtime voice (in-process only: a
 /// hosted Carly's would listen on her host, so she has none).
 fn toggle_voice(app: &mut Tern) {

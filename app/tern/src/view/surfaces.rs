@@ -3,22 +3,25 @@
 //! never terminal cells. Keep Tern's actual tab lists, widgets and pane tree.
 
 mod actions;
+mod components;
+mod rail;
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, rc::Rc};
 
-use stencil_ui::{NodeId, Tag, ui};
+use stencil_ui::{EventKind, NodeId, Tag, ui};
 
 use super::Tern;
 use crate::settings::{
 	Layout,
-	surfaces::{Edge, Surface},
+	surfaces::{Axis, Edge, Material, Size, Surface},
 };
 
 const SHEET: &str = "tern:surface-geometry";
 
 struct Mounted {
-	plan: Vec<Surface>,
-	bars: Vec<NodeId>,
+	plan:   Vec<Surface>,
+	bars:   Vec<NodeId>,
+	widths: Vec<Rc<str>>,
 }
 
 pub(super) fn plan(app: &Tern) -> Option<&[Surface]> {
@@ -77,6 +80,28 @@ impl Frame {
 		let _ = write!(self.insets[i], " + {gap}px + {reserve}");
 	}
 
+	/// Only a visible leaf reserves room. Empty plugin slots may become live
+	/// after the first layout, without the plan itself changing.
+	fn container(
+		&mut self,
+		app: &mut Tern,
+		root: NodeId,
+		i: usize,
+		edge: Edge,
+		extent: &str,
+		floating: bool,
+		extra: &str,
+	) {
+		let class = format!("su-{i}");
+		app.ui.add_class(root, &class);
+		let _ = writeln!(
+			self.css,
+			"html.tn-composed:not(:has(.{class} .su-leaf:not(.empty))) {{--su-{i}:0px;}}"
+		);
+		let size = format!("var(--su-{i}, {extent})");
+		self.place(&format!(".{class}"), edge, &size, &size, floating, extra);
+	}
+
 	fn stage(&mut self) {
 		self.css.push_str("html.lay-tiles.tn-composed #panel {");
 		for (side, value) in ["top", "right", "bottom", "left"].iter().zip(&self.insets) {
@@ -97,6 +122,9 @@ pub(super) fn sync(app: &mut Tern) {
 		for bar in old.bars {
 			app.ui.remove(bar);
 		}
+		for name in old.widths {
+			app.ui.style(html).clear_var(&name);
+		}
 		app.ui.remove_sheet(SHEET);
 	}
 	app.ui.toggle_class(html, "tn-composed", next.is_some());
@@ -106,6 +134,19 @@ pub(super) fn sync(app: &mut Tern) {
 		css:    String::new(),
 	};
 	let mut bars = Vec::new();
+	let mut widths = Vec::new();
+	// Share a viewport budget so multiple rails cannot squeeze out the stage.
+	let columns = plan
+		.iter()
+		.filter(|s| {
+			matches!(s, Surface::Rail { .. } | Surface::Tabs { edge: Edge::Left | Edge::Right })
+		})
+		.count();
+	let cap = if columns < 2 { 42 } else { 64 / columns };
+	let _ = writeln!(
+		frame.css,
+		"html:root.tn-composed {{--su-limit:calc({cap}vw / var(--tn-zoom, 1));}}"
+	);
 	let body = app.ui.body();
 	let tab = tabs(&plan);
 	app.ui
@@ -120,6 +161,79 @@ pub(super) fn sync(app: &mut Tern) {
 	for overlay in [false, true] {
 		for (i, item) in plan.iter().enumerate() {
 			match *item {
+				Surface::Bar { edge, ref start, ref center, ref end, padding, size } if !overlay => {
+					let bar = components::node(&mut app.ui, body, "su-container su-bar");
+					app.ui.toggle_class(bar, "compact", size == Size::Compact);
+					app.ui
+						.on_event(bar, EventKind::Wheel, super::tabbar::sideways);
+					// Equally flexible wings keep the middle anchored even with
+					// different amounts of content on each side.
+					for (slot, items) in [("start", start), ("center", center), ("end", end)] {
+						let group = components::group(app, bar, Axis::Row, items);
+						app.ui.add_class(group, slot);
+						app.ui
+							.on_event(group, EventKind::Wheel, super::tabbar::sideways);
+					}
+					let height = if size == Size::Compact {
+						"32px"
+					} else {
+						"42px"
+					};
+					frame.container(
+						app,
+						bar,
+						i,
+						edge,
+						height,
+						false,
+						&format!("padding:0 {padding}px;"),
+					);
+					bars.push(bar);
+				},
+				Surface::Rail { edge, ref children, padding, width, resizable } if !overlay => {
+					let rail = components::node(&mut app.ui, body, "su-container su-rail");
+					let content = components::group(app, rail, Axis::Column, children);
+					app.ui
+						.style(content)
+						.var("--su-padding", stencil_ui::css::Length::Px(f32::from(padding)));
+					let name: Rc<str> = format!("--su-rail-{i}").into();
+					let size = format!("min(var({name}, {width}px), var(--su-limit))");
+					frame.container(app, rail, i, edge, &size, false, "");
+					if resizable {
+						rail::mount(&mut app.ui, rail, name.clone(), width, edge == Edge::Right);
+						widths.push(name);
+					}
+					bars.push(rail);
+				},
+				Surface::Ornament { edge, ref children, padding, material } if overlay => {
+					let dock = components::node(&mut app.ui, body, "su-container su-floating");
+					let axis = if edge.vertical() {
+						Axis::Column
+					} else {
+						Axis::Row
+					};
+					let root = components::group(app, dock, axis, children);
+					app.ui.add_class(root, "su-ornament");
+					if !edge.vertical() {
+						app.ui
+							.on_event(root, EventKind::Wheel, super::tabbar::sideways);
+					}
+					app.ui
+						.toggle_class(root, "solid", material == Material::Solid);
+					app.ui.toggle_class(dock, "vertical", edge.vertical());
+					app.ui.toggle_class(dock, "right", edge == Edge::Right);
+					app.ui
+						.style(root)
+						.var("--su-padding", stencil_ui::css::Length::Px(f32::from(padding)));
+					app.ui.set_native_hole(root, true);
+					let extent = if edge.vertical() {
+						"min(240px, var(--su-limit))"
+					} else {
+						"44px"
+					};
+					frame.container(app, dock, i, edge, extent, true, "");
+					bars.push(dock);
+				},
 				Surface::Tabs { edge } if !overlay => {
 					if edge.vertical() {
 						frame.place(
@@ -196,13 +310,57 @@ pub(super) fn sync(app: &mut Tern) {
 	if !errors.is_empty() {
 		tracing::warn!(?errors, "invalid native surface geometry");
 	}
-	app.ui.set_state(html, Mounted { plan, bars });
+	app.ui.set_state(html, Mounted { plan, bars, widths });
 }
 
 #[cfg(all(test, native))]
 mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
+
+	#[test]
+	fn component_frames_follow_tabs_and_keep_the_stage_clear_of_docks_only() {
+		let surfaces = crate::settings::surfaces::read(serde_json::json!([
+			{"kind":"bar","edge":"top","size":"compact","start":[{"kind":"switcher"}],
+			 "center":[{"kind":"search"}],"end":[{"kind":"widget","id":"clock"}]},
+			{"kind":"rail","edge":"right","width":208,"children":[{"kind":"sessions"},{"kind":"projects"}]},
+			{"kind":"ornament","edge":"bottom","children":[{"kind":"group","axis":"row",
+			 "children":[{"kind":"command","id":"split_down","label":"Split"},{"kind":"prompt"}]}]}
+		]))
+		.unwrap()
+		.expect("valid component tree");
+		let settings =
+			Settings { layout: Layout::Tiles, surfaces: Some(surfaces), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.session.new_tab();
+		app.session.rename_tab(Some("Review"));
+		app.render();
+		app.ui.update(1000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		assert_eq!((panel.x, panel.y, panel.w, panel.h), (0.0, 32.0, 816.0, 568.0));
+		let selected = app.ui.query_all(".su-tab[aria-current='true']").unwrap()[0];
+		assert_eq!(app.ui.text_content(selected), "Review");
+		let focused = app.session.focus_id();
+		let tab = app.session.tab().unwrap().id;
+		app.session.rename_tab(Some("Changes"));
+		app.render();
+		app.ui.update(2000.0);
+		assert_eq!(app.ui.text_content(selected), "Changes");
+		app.session.settings.surfaces.as_mut().unwrap().reverse();
+		app.render();
+		app.ui.update(3000.0);
+		assert_eq!(app.session.focus_id(), focused);
+		assert_eq!(app.session.tab().unwrap().id, tab);
+		assert_eq!(app.ui.query_all(".su-grip").unwrap().len(), 1);
+		assert_eq!(
+			app.ui
+				.query_all(".su-ornament .su-command button")
+				.unwrap()
+				.len(),
+			1
+		);
+	}
 
 	#[test]
 	fn stacked_strips_follow_the_remaining_frame_and_release_it() {

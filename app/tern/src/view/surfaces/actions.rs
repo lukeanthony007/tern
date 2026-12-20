@@ -48,12 +48,53 @@ impl Reaction for Strip {
 /// changed declaration replaces the list in place.
 pub(super) fn populate(app: &mut Tern, root: NodeId, commands: &[String]) {
 	let commands: Commands = commands.iter().map(|c| Rc::from(c.as_str())).collect();
+	bind(app, root);
+	reactive::install::<Strip>(&mut app.ui, root, commands);
+}
+
+fn bind(app: &mut Tern, root: NodeId) {
 	app.ui.on_action::<Act>(root, |doc, act| {
 		let act = act.clone();
 		crate::view::defer(doc, move |app| run(app, &act));
 		true
 	});
-	reactive::install::<Strip>(&mut app.ui, root, commands);
+}
+
+/// A command in a mixed group shares resolution, availability and dispatch
+/// with a toolbar, but does not install its own toolbar keyboard boundary.
+struct Button;
+
+pub(super) fn button(app: &mut Tern, root: NodeId, id: &str, label: Option<&str>) {
+	bind(app, root);
+	reactive::install::<Button>(&mut app.ui, root, (Rc::from(id), label.map(Rc::from)));
+}
+
+impl Reaction for Button {
+	type Props = (Rc<str>, Option<Rc<str>>);
+
+	const PHASE: Phase = Phase::Details;
+
+	fn react(app: &mut Tern, host: NodeId, (id, label): &Self::Props, _: Change) {
+		let item = entry(app, 0, id);
+		let caption = label.as_deref();
+		ui!(patch &mut app.ui, host =>
+			<div class="su-command su-leaf" class:empty={item.is_none()}>
+				if let Some(e) = item.as_ref() {
+					<button class="su-button" class:icon-btn={caption.is_none()}
+						aria-pressed={e.on.then_some("true")}
+						disabled={!e.enabled}
+						aria-label={caption.unwrap_or(e.label.as_ref())}
+						title={caption.is_none().then_some(e.title.as_str())}
+						on:click={e.act.clone()}>
+						<i:{e.icon}/>
+						if let Some(text) = caption {
+							<span>{text}</span>
+						}
+					</button>
+				}
+			</div>
+		);
+	}
 }
 
 /// What a button runs.

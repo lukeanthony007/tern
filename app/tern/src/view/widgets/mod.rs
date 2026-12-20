@@ -23,6 +23,11 @@
 //! Outside the editor, the pointer resting on a widget (or a click on it)
 //! shows its card above it ([`cards`]): what the widget sums up, in full.
 //!
+//! Surfaces (bars, rails, ornaments) place widgets of their own, apart from
+//! the bar ([`mount_inline`]): each draws the same face in its host
+//! (`.su-widget`, `.empty` while it shows nothing), from the same feeds, takes
+//! the same clicks and shows the same card, and leaves with its host.
+//!
 //! Styles: `styles/widgets.css`.
 
 mod cards;
@@ -36,6 +41,8 @@ mod pane;
 mod script;
 mod skins;
 mod tree;
+
+use std::{cell::Cell, rc::Rc};
 
 use smallvec::SmallVec;
 use stencil_i18n::tr;
@@ -67,30 +74,103 @@ use crate::{
 #[derive(Default)]
 pub struct Widgets {
 	/// `#widgetbar`.
-	bar:       NodeId,
+	bar:          NodeId,
 	/// `.wg-row`, the widgets' row.
-	row:       NodeId,
+	row:          NodeId,
 	/// `.wg-empty`, what an empty bar says in the editor.
-	empty:     NodeId,
+	empty:        NodeId,
 	/// The settings last reconciled into the row.
-	placed:    Vec<Placed>,
+	placed:       Vec<Placed>,
 	/// Shared inputs of the faces last drawn.
-	drawn:     Option<Drawn>,
+	drawn:        Option<Drawn>,
 	/// Window plugin declarations, stable between registrations.
-	decls:     Option<(u64, Vec<WidgetDecl>)>,
+	decls:        Option<(u64, Vec<WidgetDecl>)>,
 	/// The pane widgets' facts last shown.
-	facts:     Option<pane::Facts>,
+	facts:        Option<pane::Facts>,
 	/// What feeds the meters, usage and clock.
-	pub feeds: Feeds,
+	pub feeds:    Feeds,
 	/// The editor, while it is open.
-	editor:    Option<edit::Editor>,
+	editor:       Option<edit::Editor>,
 	/// The widgets' cards.
-	cards:     cards::Cards,
+	cards:        cards::Cards,
 	/// The widget whose menu previews a style (its key, the style's word):
 	/// the pointer or the keys rest on that style's item.
-	preview:   Option<(NodeId, &'static str)>,
+	preview:      Option<(NodeId, &'static str)>,
 	/// [`hidden`] as the menu bar's Widget Bar item last showed it.
-	menu:      Option<bool>,
+	menu:         Option<bool>,
+	/// The widgets surfaces place ([`mount_inline`]), in mount order.
+	inline:       Vec<Inline>,
+	/// Shared inputs of the inline faces last drawn.
+	inline_drawn: Option<Drawn>,
+	/// An inline widget left the document since the last [`sync`].
+	unmounted:    Rc<Cell<bool>>,
+}
+
+/// A widget a surface places: its host (`.su-widget`), its `.wg` and what
+/// it is.
+struct Inline {
+	host:   NodeId,
+	root:   NodeId,
+	placed: Placed,
+}
+
+/// Mounts widget `widget` into `host`, an empty element a surface supplies
+/// for it: the host becomes `.su-widget` (`.empty` while the widget shows
+/// nothing) and holds the widget's `.wg` and its card's slot. The next
+/// [`sync`] draws it, as it keeps every widget up to date; removing the host
+/// takes the widget and whatever only it needed fed away.
+pub(in crate::view) fn mount_inline(app: &mut Tern, host: NodeId, widget: Placed) {
+	let doc = &mut app.ui;
+	doc.add_class(host, "su-widget");
+	doc.add_class(host, "empty");
+	doc.attach_component_sheets(host, "tn-widgets", &[WIDGETS]);
+	let root = doc.mount_component::<Face>(host, (&widget, None));
+	mount_slot(doc, root, &widget);
+	let owner = doc.create(Tag::Div);
+	doc.append(host, owner);
+	doc.add_class(owner, "wg-host");
+	tern_plugins::replica::slots::register(
+		doc,
+		root,
+		tern_plugins::replica::slots::Slot::Popover,
+		owner,
+	);
+	cards::listen(doc, host);
+	let unmounted = Rc::clone(&app.widgets.unmounted);
+	let wake = app.widgets.feeds.wake().clone();
+	doc.on_unmount(root, move || {
+		unmounted.set(true);
+		wake.wake();
+	});
+	app.widgets.inline.push(Inline { host, root, placed: widget });
+}
+
+/// The inline widgets in the document now (a detached host's rest).
+fn inline(app: &Tern) -> impl Iterator<Item = &Inline> {
+	app.widgets
+		.inline
+		.iter()
+		.filter(|w| app.ui.is_attached(w.root))
+}
+
+/// The widget element `root` shows: a slot of the bar's, or an inline one.
+fn placed(app: &Tern, root: NodeId) -> Option<&Placed> {
+	match index_of(app, root) {
+		Some(at) => app.session.settings.widgets.get(at),
+		None => app
+			.widgets
+			.inline
+			.iter()
+			.find(|w| w.root == root)
+			.map(|w| &w.placed),
+	}
+}
+
+/// The inline widgets whose element is gone.
+fn prune(app: &mut Tern) {
+	app.widgets.unmounted.set(false);
+	let ui = &app.ui;
+	app.widgets.inline.retain(|w| ui.contains(w.root));
 }
 
 const WIDGETS: Sheet = sheet!("../../../styles/widgets.css", effects);
@@ -276,7 +356,7 @@ pub fn toggle(app: &mut Tern) {
 /// shows it; while a card shows, the wake may be its own background job's
 /// ([`feeds::Feeds::wake`]), so the card reads again.
 pub fn poll(app: &mut Tern) {
-	if feeds::poll(app) || cards::shown(app).is_some() {
+	if feeds::poll(app) || cards::shown(app).is_some() || app.widgets.unmounted.get() {
 		sync(app);
 	}
 }
@@ -301,6 +381,9 @@ pub fn sync(app: &mut Tern) {
 	let menu = hidden(app);
 	let shows = editing || menu == Some(false);
 	let was_shown = app.widgets.drawn.is_some();
+	let had = !app.widgets.inline.is_empty();
+	prune(app);
+	let inlined = inline(app).next().is_some();
 	let list = &app.session.settings.widgets;
 	// Defer mounting a hidden bar, but retire slots removed from an
 	// existing bar even while it is away. Restyling keeps the same slots.
@@ -323,29 +406,35 @@ pub fn sync(app: &mut Tern) {
 	let html = app.ui.root();
 	app.ui.toggle_class(html, "tn-widgets", shows);
 	let list = &app.session.settings.widgets;
-	let (cwd, git) = (
-		shows && crate::widgets::holds(list, Builtin::Cwd),
-		shows && crate::widgets::holds(list, Builtin::Git),
-	);
+	let names = |b: Builtin| {
+		(shows && crate::widgets::holds(list, b)) || inline(app).any(|w| w.placed.id == b.id())
+	};
+	let (cwd, git) = (names(Builtin::Cwd), names(Builtin::Git));
 	app.ui.toggle_class(html, "tn-w-cwd", cwd);
 	app.ui.toggle_class(html, "tn-w-git", git);
 	let look = app.session.settings.widget_look;
 	for each in Look::ALL {
 		app.ui.toggle_class(html, each.class(), each == look);
 	}
-	// A hidden bar needs to stop the feeds once, not on every output frame.
-	if shows || was_shown {
+	// A hidden bar needs to stop the feeds once, not on every output frame;
+	// so do inline widgets as the last leaves.
+	if shows || was_shown || had {
 		feeds::sync(app);
 	}
-	if shows {
-		draw_all(app, editing);
-	} else {
+	if shows || inlined {
+		draw_all(app, editing, shows);
+	}
+	if !shows {
 		app.widgets.drawn = None;
+	}
+	if !inlined {
+		app.widgets.inline_drawn = None;
 	}
 }
 
 /// Inputs that let us reuse a whole skin, before constructing its tree.
 /// Other skins (including plugins) still compare the resulting face.
+#[derive(Clone)]
 struct Drawn {
 	locale:  u64,
 	preview: Option<(NodeId, &'static str)>,
@@ -357,7 +446,7 @@ struct Drawn {
 
 /// The scrollback skin reads every prompt bar, including the grid's, and
 /// marks the viewport even when scrolling didn't change the screen version.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Lines {
 	history: (u64, u64),
 	grid:    SmallVec<[(i64, Option<i32>); 4]>,
@@ -416,12 +505,19 @@ impl Drawn {
 	}
 }
 
-/// Read every widget and its live previews from one snapshot. The retained
-/// faces patch their own leaves.
-fn draw_all(app: &mut Tern, editing: bool) {
-	let list = &app.session.settings.widgets;
+/// Read every widget (the bar's while it `shows`, and the inline ones) and
+/// its live previews from one snapshot. The retained faces patch their own
+/// leaves.
+fn draw_all(app: &mut Tern, editing: bool, shows: bool) {
+	let list: &[Placed] = if shows {
+		&app.session.settings.widgets
+	} else {
+		&[]
+	};
+	let all = || list.iter().chain(inline(app).map(|w| &w.placed));
+	let holds = |b: Builtin| all().any(|w| w.id == b.id());
 	let paned = editing
-		|| list.iter().any(|placed| {
+		|| all().any(|placed| {
 			matches!(
 				placed.kind(),
 				Some(Kind::Builtin(
@@ -429,11 +525,9 @@ fn draw_all(app: &mut Tern, editing: bool) {
 				))
 			)
 		});
-	let plugged = editing
-		|| list
-			.iter()
-			.any(|w| matches!(w.kind(), Some(Kind::Plugin { .. })));
-	let status = app.plugins.formatters().status && crate::widgets::holds(list, Builtin::Status);
+	let plugged = editing || all().any(|w| matches!(w.kind(), Some(Kind::Plugin { .. })));
+	let status = app.plugins.formatters().status && holds(Builtin::Status);
+	let (clock, lines) = (holds(Builtin::Clock), holds(Builtin::Lines));
 	// Host halves publish live widget lists independently of their plugin
 	// catalogs. Only a window-only list has a registration revision.
 	let version = (plugged
@@ -468,7 +562,7 @@ fn draw_all(app: &mut Tern, editing: bool) {
 		meters: feeds.latest().map(|sample| {
 			(feeds.host(), feeds.fixed(), sample.seq, feeds::remote(app).map(Atom::new))
 		}),
-		clock: crate::widgets::holds(list, Builtin::Clock).then(|| {
+		clock: clock.then(|| {
 			let zone = if stencil_time::clock::pinned().is_some() {
 				jiff::tz::TimeZone::UTC
 			} else {
@@ -478,11 +572,7 @@ fn draw_all(app: &mut Tern, editing: bool) {
 			(at.date(), at.hour(), at.minute())
 		}),
 		status,
-		lines: if crate::widgets::holds(list, Builtin::Lines) {
-			Lines::read(app)
-		} else {
-			None
-		},
+		lines: if lines { Lines::read(app) } else { None },
 	};
 	let mut card = cards::take(app);
 	let cx = Cx { app, facts: facts.as_ref(), decls: &decls, pane, now };
@@ -493,7 +583,7 @@ fn draw_all(app: &mut Tern, editing: bool) {
 		.filter(|d| d.locale == drawn.locale);
 	let mut after = false;
 	let mut patches = Vec::new();
-	for root in slots(app) {
+	for root in slots(app).filter(|_| shows) {
 		let at = index_of(app, root).expect("mounted widget");
 		let base = &app.session.settings.widgets[at];
 		let old = app
@@ -521,6 +611,23 @@ fn draw_all(app: &mut Tern, editing: bool) {
 			patches.push((root, at, preview, face.filter(|_| patch), next, label));
 		}
 	}
+	// Inline widgets have no previews, order or editor: each redraws unless
+	// its whole skin may stay.
+	let before = app
+		.widgets
+		.inline_drawn
+		.as_ref()
+		.filter(|d| d.locale == drawn.locale);
+	let inlines: Vec<_> = inline(app)
+		.filter(|w| {
+			let drawn_once = app
+				.ui
+				.component_state::<Face>(w.root)
+				.is_some_and(Option::is_some);
+			!(drawn_once && before.is_some_and(|d| drawn.reusable(d, &w.placed, &cx)))
+		})
+		.map(|w| (w.host, w.root, face::named(app, face::face(&cx, &w.placed), &w.placed)))
+		.collect();
 	let read = card.as_mut().is_some_and(|c| c.read(&cx));
 	let pane = cx.pane;
 	let ui = &mut app.ui;
@@ -536,12 +643,28 @@ fn draw_all(app: &mut Tern, editing: bool) {
 			edit::mark(ui, root, at, app.session.settings.widgets.len(), &name);
 		}
 	}
+	for (host, root, face) in inlines {
+		ui.toggle_class(host, "empty", face.blank());
+		let placed = &app
+			.widgets
+			.inline
+			.iter()
+			.find(|w| w.root == root)
+			.expect("drawn inline widget")
+			.placed;
+		ui.patch_component::<Face>(root, (placed, Some(face)));
+	}
 	ui.set_attr(app.widgets.empty, "hidden", !(editing && app.session.settings.widgets.is_empty()));
 	cards::give(app, card, read);
 	if editing {
 		edit::sync(app, &Seen { facts: facts.as_ref(), decls: &decls, pane, now });
 	}
-	app.widgets.drawn = Some(drawn);
+	if inline(app).next().is_some() {
+		app.widgets.inline_drawn = Some(drawn.clone());
+	}
+	if shows {
+		app.widgets.drawn = Some(drawn);
+	}
 	app.widgets.facts = facts;
 	app.widgets.decls = version.map(|v| (v, decls));
 }
@@ -747,11 +870,13 @@ fn index_of(app: &Tern, key: NodeId) -> Option<usize> {
 /// (the review) stays open on presses on the widget, whose next click
 /// decides.
 fn slot_click(app: &mut Tern, key: NodeId) {
-	if editing(app) {
+	if editing(app) && index_of(app, key).is_some() {
 		edit::open_menu(app, key);
 		return;
 	}
-	let Some(at) = index_of(app, key) else { return };
+	let Some(carded) = placed(app, key).map(cards::has_card) else {
+		return;
+	};
 	let root = key;
 	let act = app
 		.ui
@@ -759,7 +884,6 @@ fn slot_click(app: &mut Tern, key: NodeId) {
 		.and_then(Option::as_ref)
 		.and_then(Face::click)
 		.cloned();
-	let carded = cards::has_card(&app.session.settings.widgets[at]);
 	if let Some(act) = act {
 		cards::dismissed(app, key);
 		super::glimpse::set_invoker(app, root);

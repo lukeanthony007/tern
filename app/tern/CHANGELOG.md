@@ -21,7 +21,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Native surfaces**: arrange tabs, widgets and floating toolbars around Tiles with `surfaces` in `settings.json`
+- **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
 - **Session films**: turn a local `tern record` session into a video with `tern film DIR`, or direct a Lua film with camera moves, lifted controls and music. Preview and export from the DevTools Recorder, or render stills and contact sheets from the command line. Recordings can include private terminal output and typed text; review the result before sharing it
 - **Plugin charts**: bar charts can compare several series side by side or stacked, and bars, lines and areas can use a logarithmic value axis
 - **Program links in Markdown**: programs can claim their own link schemes, so clicking one of their Markdown links (such as omp extension links) acts in the program instead of showing dead text
