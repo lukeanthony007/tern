@@ -176,7 +176,7 @@ impl Nav {
 				return Ok(Settle::After(TRAVEL_MS));
 			},
 			Self::Tabs(want) => {
-				if app.session.settings.tabs != *want {
+				if vtabs::orientation(app) != *want {
 					vtabs::toggle(app);
 				}
 				return Ok(Settle::After(TRAVEL_MS));

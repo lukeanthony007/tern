@@ -270,7 +270,12 @@ fn grip_move(app: &mut Tern, x: f32) {
 		return;
 	};
 	let zoom = super::zoom::factor(app).max(f32::EPSILON);
-	let raw = grip.w0 + (x - grip.x0) / zoom;
+	let dx = if super::surfaces::right(app) {
+		grip.x0 - x
+	} else {
+		x - grip.x0
+	};
+	let raw = grip.w0 + dx / zoom;
 	// Past half the minimum the edge lets go (Finder, VS Code): the column
 	// dims at its minimum and hides on release; dragging back keeps it.
 	let collapsing = grip.collapse && raw < f32::from(MIN_TABS_WIDTH) / 2.0;
@@ -391,21 +396,20 @@ fn pointer(app: &mut Tern, x: Option<f32>) {
 	}
 	let showing = out(app);
 	let zoom = super::zoom::factor(app);
-	let room = column_right(app).unwrap_or(COLUMN * zoom);
-	app.sidebar.reveal.pointer(x, showing, STRIP * zoom, room);
-	settle(app);
-}
-
-/// The right edge of `#sidebar`'s laid-out box in viewport px, ignoring the
-/// slide transform so a column still sliding out keeps its full room
-/// (`None` before its first layout).
-fn column_right(app: &Tern) -> Option<f32> {
+	// Measure inward from the column's own edge, before its reveal transform.
 	let side = app.regions.sidebar;
-	let w = app.ui.rect_now(side).raw().w;
-	if w <= 0.0 {
-		return None;
-	}
-	Some(app.ui.offset_in(side, app.ui.body())[0] + w)
+	let origin = app.ui.offset_in(side, app.ui.body())[0];
+	let width = app.ui.rect_now(side).raw().w;
+	let room = if width > 0.0 { width } else { COLUMN * zoom };
+	let x = if super::surfaces::right(app) {
+		x.map(|x| origin + room - x)
+	} else {
+		x.map(|x| x - origin)
+	};
+	app.sidebar
+		.reveal
+		.pointer(x.filter(|x| *x >= 0.0), showing, STRIP * zoom, room);
+	settle(app);
 }
 
 /// Schedules the change of the reveal state the pointer and the holds ask

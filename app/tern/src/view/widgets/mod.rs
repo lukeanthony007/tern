@@ -214,8 +214,10 @@ pub fn mount(app: &mut Tern) {
 
 /// Whether window `app` has a widget bar: not the phone shell (its top bar
 /// names the directory and branch) nor the quick terminal, a terminal alone.
-pub const fn has_bar(app: &Tern) -> bool {
-	!super::phone::on(app) && !app.is_quick()
+pub fn has_bar(app: &Tern) -> bool {
+	!super::phone::on(app)
+		&& !app.is_quick()
+		&& super::surfaces::plan(app).is_none_or(|p| super::surfaces::widgets(p).is_some())
 }
 
 /// Whether the widget bar runs along the window's top edge rather than its
@@ -223,6 +225,8 @@ pub const fn has_bar(app: &Tern) -> bool {
 /// title bar's strip).
 pub(super) fn at_top(app: &Tern) -> bool {
 	super::shell::layout(app) == Some(crate::settings::Layout::Dock)
+		|| super::surfaces::plan(app).and_then(super::surfaces::widgets)
+			== Some(crate::settings::surfaces::Edge::Top)
 }
 
 /// `#widgetbar`.

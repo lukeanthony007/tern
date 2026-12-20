@@ -128,6 +128,10 @@ static TAG_MIMALLOC_MEMORY: extern "C" fn() = {
 /// ([`tern::sandbox`]); everything else is the app's command line.
 fn main() -> ExitCode {
 	let command = std::env::args().nth(1);
+	if command.as_deref() == Some("--surface-api") {
+		println!("tern-surfaces/1");
+		return ExitCode::SUCCESS;
+	}
 	// An extension owns this process and its inherited pipes. Never detach
 	// it, hand its arguments to another Tern, or start a daemon or pane.
 	#[cfg(desktop)]

@@ -363,7 +363,19 @@ pub fn row(app: &Tern, tab: u64) -> Option<NodeId> {
 /// Whether the vertical list shows: vertical tabs, but never under the phone
 /// shell, whose tabs run along its bottom bar.
 pub fn vertical(app: &Tern) -> bool {
-	app.session.settings.tabs == TabOrientation::Vertical && !super::phone::on(app)
+	orientation(app) == TabOrientation::Vertical && !super::phone::on(app)
+}
+
+pub(super) fn orientation(app: &Tern) -> TabOrientation {
+	match super::surfaces::plan(app) {
+		None => app.session.settings.tabs,
+		Some(p)
+			if super::surfaces::tabs(p).is_some_and(crate::settings::surfaces::Edge::vertical) =>
+		{
+			TabOrientation::Vertical
+		},
+		Some(_) => TabOrientation::Horizontal,
+	}
 }
 
 /// Whether the tabs run down a column (the vertical list, rail's bar), where
@@ -1033,7 +1045,19 @@ pub fn toggle(app: &mut Tern) {
 			from.push((tab, r));
 		}
 	}
-	let tabs = app.session.settings.tabs.toggled();
+	let tabs = orientation(app).toggled();
+	if super::surfaces::plan(app).is_some() {
+		use crate::settings::surfaces::{Edge, Surface};
+		let mut plan = app.session.settings.surfaces.iter_mut().flatten();
+		let Some(Surface::Tabs { edge }) = plan.find(|s| matches!(s, Surface::Tabs { .. })) else {
+			return;
+		};
+		*edge = if tabs == TabOrientation::Vertical {
+			Edge::Left
+		} else {
+			Edge::Top
+		};
+	}
 	app.session.set_tab_orientation(tabs);
 	app.render();
 	let mut delay = 0.0;

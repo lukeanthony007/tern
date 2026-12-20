@@ -260,6 +260,10 @@ pub enum World {
 	/// Switches the window layout.
 	#[op("layout {layout}")]
 	Layout(Layout),
+	/// Reframes Tiles around the current panes with a settings.json surfaces
+	/// list. `default` restores the standard frame. Does not save settings.
+	#[op("surfaces {json...}")]
+	Surfaces(String),
 	/// Makes the window the quick terminal in this style as it shows on a
 	/// display of the viewport's size ([`super::quick::stage`]): its chrome,
 	/// and Summon's terminal rows and foot; the window stays the viewport.
@@ -849,6 +853,19 @@ impl scenario::World for World {
 			Self::Layout(layout) => {
 				tracing::debug!(kind = ?layout, "layout switching");
 				s.set_layout(*layout);
+			},
+			Self::Surfaces(json) => {
+				s.settings.surfaces = if json == "default" {
+					None
+				} else {
+					let value: serde_json::Value = serde_json::from_str(json)
+						.map_err(|error| CommandError::Failed(error.to_string()))?;
+					let list = crate::settings::surfaces::read(value)
+						.map_err(|error| CommandError::Failed(error.to_string()))?;
+					Some(list.ok_or_else(|| CommandError::Failed("invalid surfaces list".into()))?)
+				};
+				app.render();
+				return Ok(Settle::After(SETTLED_MS));
 			},
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			Self::Quick(style) => {
@@ -2388,7 +2405,7 @@ impl Tern {
 			"term_select": super::term_select::state(self),
 			"menu": menus::is_open(self),
 			"layout": s.settings.layout.label().to_lowercase(),
-			"tab_orientation": if s.settings.tabs == crate::settings::TabOrientation::Vertical { "vertical" } else { "horizontal" },
+			"tab_orientation": if super::vtabs::orientation(self) == crate::settings::TabOrientation::Vertical { "vertical" } else { "horizontal" },
 			"tab_badges": super::tabbar::numbers(self),
 			"widgets": super::widgets::state(self),
 			"pane_headers": s.settings.pane_headers.label(),

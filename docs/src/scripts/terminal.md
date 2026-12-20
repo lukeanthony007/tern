@@ -52,6 +52,7 @@ There is no separate completion or pending-wait field.
 | `find "<query>"` | Opens search in the focused pane's scrollback. |
 | `context pane\|tab` | Opens the focused pane's menu or the active tab's menu. |
 | `layout rail\|float\|tiles\|studio` | Switches the window layout. |
+| `surfaces <json...>` | Reframe Tiles in place with a `settings.json` list, for example `surfaces [{"kind":"tabs","edge":"left"},{"kind":"actions","edge":"bottom","floating":true,"commands":["split_right","zoom"]}]`. `surfaces []` hides the strips. `surfaces default` restores Tern's own frame. |
 
 Layout names are case-insensitive. Pane and tab operations settle after
 visible shell prompts are ready; a newly opened shell can therefore delay the

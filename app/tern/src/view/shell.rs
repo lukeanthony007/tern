@@ -29,6 +29,7 @@ pub fn mount(app: &mut Tern) {
 		sheet!("../../styles/style.css"),
 		sheet!("../../styles/studio.css"),
 		sheet!("../../styles/dock.css", effects),
+		sheet!("../../styles/surfaces.css", effects),
 	]);
 	let body = ui.body();
 	// The window paints into a retained fragment, as a browser's root layer
@@ -107,6 +108,7 @@ impl Reaction for Regions {
 				class:lay-studio={layout == Some(Layout::Studio)}
 				class:lay-dock={layout == Some(Layout::Dock)}/>
 		);
+		super::surfaces::sync(app);
 		super::tabbar::retain(app, layout);
 		super::dock::sync_queries(app);
 		for each in PaneHeaders::ALL {

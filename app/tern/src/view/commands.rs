@@ -1885,6 +1885,9 @@ impl Command {
 			Self::KeepQuick => super::quick::keeps(app),
 			#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 			Self::KeepQuick => false,
+			Self::Tabs(_) | Self::ToggleTabOrientation => {
+				super::surfaces::plan(app).is_none_or(|plan| super::surfaces::tabs(plan).is_some())
+			},
 			// A column to hide: tabs down the side.
 			Self::Sidebar => vtabs::vertical(app),
 			// The focused pane shows a chat with a prompt.
@@ -1945,7 +1948,7 @@ impl Command {
 		let s = &app.session;
 		match self {
 			Self::PipStashAll => s.pips_hidden(),
-			Self::Tabs(tabs) => s.settings.tabs == tabs,
+			Self::Tabs(tabs) => vtabs::orientation(app) == tabs,
 			Self::PaneHeaders(heads) => s.settings.pane_headers == heads,
 			Self::WidgetLook(look) => s.settings.widget_look == look,
 			Self::Clawdi => s.settings.clawdi,
@@ -2513,7 +2516,7 @@ impl Command {
 			},
 			Self::Tabs(tabs) => {
 				palette::close(app);
-				if app.session.settings.tabs != tabs {
+				if vtabs::orientation(app) != tabs {
 					vtabs::toggle(app);
 				}
 				return;

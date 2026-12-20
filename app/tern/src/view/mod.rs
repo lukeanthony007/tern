@@ -207,6 +207,7 @@ pub mod surface;
 pub mod surface_commit;
 pub mod surface_media;
 pub mod surface_read;
+mod surfaces;
 pub mod tabbar;
 pub mod tabcard;
 pub mod tabdrag;

@@ -568,6 +568,10 @@ pub struct Settings {
 	pub close_empty_sessions:    bool = true,
 	/// Window chrome.
 	pub layout:                  Layout,
+	/// Ordered native tab, widget and action strips around the Tiles stage.
+	/// Absent keeps Tern's layout; an empty list leaves only the content.
+	#[serde(deserialize_with = "surfaces::read")]
+	pub surfaces:                Option<Vec<surfaces::Surface>>,
 	/// Tiles' tab switches slide on a carousel (`view/stage.rs` `Slide`);
 	/// off, tabs swap at once.
 	pub tab_slide:               bool = true,
@@ -2095,6 +2099,7 @@ pub mod notebook;
 pub mod prompt;
 pub(crate) mod schema;
 mod shell;
+pub mod surfaces;
 pub mod side;
 pub mod sqlite;
 mod theme;

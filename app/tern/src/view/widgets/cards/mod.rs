@@ -281,7 +281,7 @@ fn follow(app: &mut Tern) {
 
 /// Whether no card may show: the editor or a menu is open, or the window
 /// has no bar ([`super::has_bar`]), an empty one, or one put away.
-const fn blocked(app: &Tern) -> bool {
+fn blocked(app: &Tern) -> bool {
 	super::editing(app)
 		|| super::super::menus::is_open(app)
 		|| !super::has_bar(app)
