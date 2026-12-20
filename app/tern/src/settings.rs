@@ -572,6 +572,9 @@ pub struct Settings {
 	/// Absent keeps Tern's layout; an empty list leaves only the content.
 	#[serde(deserialize_with = "surfaces::read")]
 	pub surfaces:                Option<Vec<surfaces::Surface>>,
+	/// Optional Style appearance roles shared by the window and its contents.
+	#[serde(deserialize_with = "style::read", skip_serializing_if = "Option::is_none")]
+	pub style_tokens:            Option<style::Tokens>,
 	/// Tiles' tab switches slide on a carousel (`view/stage.rs` `Slide`);
 	/// off, tabs swap at once.
 	pub tab_slide:               bool = true,
@@ -2099,6 +2102,7 @@ pub mod notebook;
 pub mod prompt;
 pub(crate) mod schema;
 mod shell;
+pub mod style;
 pub mod surfaces;
 pub mod side;
 pub mod sqlite;

@@ -207,6 +207,7 @@ pub mod surface;
 pub mod surface_commit;
 pub mod surface_media;
 pub mod surface_read;
+mod style_tokens;
 mod surfaces;
 pub mod tabbar;
 pub mod tabcard;
@@ -1200,7 +1201,8 @@ impl Tern {
 			.settings
 			.reduce_motion
 			.applies(self.system_motion);
-		self.ui.set_reduced_motion(reduce);
+		let instant = self.session.settings.style_tokens.as_ref().is_some_and(|t| t.duration == Some(0));
+		self.ui.set_reduced_motion(reduce || instant);
 		self.apply_text_snap();
 		self.apply_theme(true);
 		plugins::sync_css(self);
@@ -1515,9 +1517,11 @@ impl Tern {
 				.set_preferences(stencil_ui::Preferences { dark: scheme, ..preferences });
 			turned = true;
 		}
-		if self.tint != Some(variant) || self.overlay != sheet {
+		if style_tokens::sync(self) || self.tint != Some(variant) || self.overlay != sheet {
 			self.tint = Some(variant);
-			theme_picker::tint(self, &variant, sheet.as_deref());
+			let mut chrome = variant;
+			style_tokens::accent(&mut chrome, self.session.settings.style_tokens.as_ref());
+			theme_picker::tint(self, &chrome, sheet.as_deref());
 			self.overlay = sheet;
 			self.session.set_colors(crate::profile::theme(&variant));
 		}

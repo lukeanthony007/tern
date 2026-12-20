@@ -129,7 +129,7 @@ static TAG_MIMALLOC_MEMORY: extern "C" fn() = {
 fn main() -> ExitCode {
 	let command = std::env::args().nth(1);
 	if command.as_deref() == Some("--surface-api") {
-		println!("tern-surfaces/2");
+		println!("tern-surfaces/3");
 		return ExitCode::SUCCESS;
 	}
 	// An extension owns this process and its inherited pipes. Never detach

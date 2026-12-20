@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn style_tokens_survive_a_save_and_bad_tokens_leave_other_preferences_alone() {
+	let value = serde_json::json!({"style_tokens":{"accent":"#087762","radius":0,"duration":0,"elevation":"raised"}});
+	let settings = Settings::parse(value.to_string().as_bytes());
+	assert_eq!(settings.changes().unwrap(), value);
+	for invalid in [
+		serde_json::json!({"radius":25}),
+		serde_json::json!({"accent":"red;"}),
+		serde_json::json!({"duration":1001}),
+		serde_json::json!({"depth":"flat"}),
+	] {
+		let data = serde_json::json!({"style_tokens":invalid,"font_size":18});
+		let settings = Settings::parse(data.to_string().as_bytes());
+		assert!(settings.style_tokens.is_none());
+		assert_eq!(settings.font_size, 18);
+	}
+}
+
+#[test]
 fn key_row_preserves_order_and_ignores_unknown_and_duplicate_keys() {
 	let row =
 		serde_json::json!({"key_row":["paste","ctrl","paste",null,"other","hide_keyboard","enter"]});

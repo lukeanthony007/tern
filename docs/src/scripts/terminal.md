@@ -69,8 +69,22 @@ optional `label`), `widget` (`id` and optional `style`), `text` (`text`),
 `switcher`, `breadcrumbs`, `sessions`, `projects`, `search`, `prompt`, and
 `voice`. A rail's inner edge drags; double-click it or press Home on the
 grip to restore the declared width. A bar can set `size` to `compact`, an
-ornament `material` to `solid`. `tern --surface-api` reports `tern-surfaces/2`
-for a build with these components.
+ornament `material` to `solid`. These components require `tern-surfaces/2` or later.
+
+`tern --surface-api` reports `tern-surfaces/3` when the window can also
+inherit a shared appearance. The optional `style_tokens` object in
+`settings.json` complements Tern's existing theme, material, density, gap
+and font settings. For example:
+
+```json
+{"style_tokens":{"accent":"#00897b","radius":14,"elevation":"subtle","preset":"spring","duration":220}}
+```
+
+Omit any field to follow the theme. The accent is an opaque six-digit hex
+color, radius is 0 to 24 pixels, and elevation is `flat`, `subtle` or
+`raised`. Choose `spring` or `smooth` for transitions; duration is 0 to
+1000 milliseconds. Zero disables motion. System reduced motion takes priority
+when using the default `reduce_motion` setting.
 
 Layout names are case-insensitive. Pane and tab operations settle after
 visible shell prompts are ready; a newly opened shell can therefore delay the
