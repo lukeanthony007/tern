@@ -93,6 +93,33 @@ fn a_lost_host_says_so_only_with_its_notices_on() {
 }
 
 #[test]
+fn content_zoom_survives_reattach_and_reset_without_changing_page_zoom() {
+	let dir = tempfile::tempdir().expect("tmp");
+	let mut s = attached(dir.path());
+	let shell = s.focus_id().unwrap();
+	let web = s.new_browser("https://example.com/", crate::session::file::Where::Beside);
+	s.set_page_zoom(web, 1.5);
+	s.set_content_zoom(shell, 125);
+	s.set_content_zoom(web, 80);
+	let save = |s: &Session| -> Structure {
+		serde_json::from_slice(&serde_json::to_vec(&s.structure(LOCAL)).unwrap()).unwrap()
+	};
+	let saved = save(&s);
+	for (id, percent) in [(shell, 125), (web, 80)] {
+		let block = saved.panes.iter().find(|p| p.id == native(id)).unwrap();
+		assert_eq!(block.pane(LOCAL, id).content_percent(), percent);
+	}
+	s.set_content_zoom(shell, 100);
+	let reset = save(&s);
+	s.adopt(LOCAL, saved, Adopt::Update);
+	assert_eq!(s.pane(shell).unwrap().content_percent(), 125);
+	s.adopt(LOCAL, reset, Adopt::Update);
+	assert_eq!(s.pane(shell).unwrap().content_percent(), 100);
+	assert_eq!(s.pane(web).unwrap().content_percent(), 80);
+	assert_eq!(s.pane(web).unwrap().page().unwrap().zoom, 1.5);
+}
+
+#[test]
 fn browser_blocks_round_trip_and_older_structures_read_as_terminals() {
 	let mut s = Session::new(crate::settings::Settings::default(), PathBuf::from("/tmp"), true);
 	let shell = s.focus_id().expect("the first tab has a pane");

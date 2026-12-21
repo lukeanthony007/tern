@@ -723,6 +723,10 @@ pub struct SavedPane {
 	/// structures have none).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub(crate) zoom:           Option<f32>,
+	/// This block's content scale in percent, independent of browser page
+	/// zoom. Absent for older sessions and blocks at their normal size.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub(crate) content_zoom:   Option<u16>,
 	/// How many times a browser block was sent somewhere
 	/// ([`Page::sent`]): a window follows another's block only once this
 	/// grows (0 for older structures, whose windows are never followed).
@@ -868,6 +872,7 @@ impl SavedPane {
 			}),
 			private: p.page().is_some_and(|w| w.profile == WebProfile::Private),
 			zoom: p.page().map(|w| w.zoom).filter(|&zoom| zoom != 1.0),
+			content_zoom: (p.content_percent() != 100).then_some(p.content_percent()),
 			sent: p.page().map_or_default(|w| w.sent),
 			tabs: p.tabs().and_then(SavedWebTabs::of),
 			file: p.file().map(super::file::FileBlock::saved),
@@ -930,6 +935,7 @@ impl SavedPane {
 		} else {
 			Pane::new(id, cwd, self.command.clone())
 		};
+		pane.apply_content_zoom(self.content_zoom.unwrap_or(100));
 		pane.note.clone_from(&self.note);
 		pane.end_on_success = self.end_on_success;
 		if self.plugin.is_some() {
@@ -3922,6 +3928,7 @@ fn restore_pane(
 		},
 		Some(at) => {
 			let mut pane = old.swap_remove(at);
+			pane.apply_content_zoom(saved.content_zoom.unwrap_or(100));
 			// Another window opened, closed, moved or showed its browser
 			// block's tabs: this one follows.
 			if let Some(url) = &saved.browser

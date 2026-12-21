@@ -544,17 +544,21 @@ impl Session {
 		let Some(pane) = self.pane_mut(id) else {
 			return false;
 		};
-		let percent = percent.clamp(50, 200);
-		if pane.content_zoom == percent {
+		if !pane.apply_content_zoom(percent) {
 			return false;
 		}
-		pane.content_zoom = percent;
 		self.touch();
 		true
 	}
 }
 
 impl Pane {
+	/// Keep restored scales within the same bounds as interactive zoom.
+	pub(super) fn apply_content_zoom(&mut self, percent: u16) -> bool {
+		let percent = percent.clamp(50, 200);
+		std::mem::replace(&mut self.content_zoom, percent) != percent
+	}
+
 	/// Content magnification in whole percentage points.
 	pub(crate) const fn content_percent(&self) -> u16 {
 		self.content_zoom
