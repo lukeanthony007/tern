@@ -53,7 +53,7 @@ pub(super) struct Flight {
 impl Viewport {
 	pub(super) fn step(&mut self, now: f64, reduced: bool) -> bool {
 		let Some(flight) = &self.flight else {
-			return false;
+			return self.kinetic_step(now, reduced);
 		};
 		let t = ((now - flight.start) / 320.0).clamp(0.0, 1.0) as f32;
 		if reduced || t >= 1.0 {
@@ -136,7 +136,7 @@ impl Viewport {
 		)
 	}
 
-	fn position(&mut self, i: usize, pos: Vec3) {
+	pub(super) fn position(&mut self, i: usize, pos: Vec3) {
 		if !pos.is_finite() || pos.abs().max_element() > 1e6 {
 			return;
 		}
@@ -150,6 +150,9 @@ impl Viewport {
 	}
 
 	fn cancel(&mut self) {
+		if let Some(k) = &mut self.kinetics {
+			k.interrupt();
+		}
 		if let Some(Drag { gesture: Gesture::Marker(i, pos), moved: true, .. }) = self.drag.take() {
 			self.position(i, pos);
 		}
@@ -166,6 +169,10 @@ impl Viewport {
 			E::PointerDown => {
 				if self.drag.is_some() {
 					return None;
+				}
+				if let Some(k) = &mut self.kinetics {
+					k.begin(at, ev.time);
+					self.flight = None;
 				}
 				let gesture = if ev.button == PointerButton::Secondary || ev.mods.shift {
 					Gesture::Orbit
@@ -191,14 +198,27 @@ impl Viewport {
 				if !drag.moved && (at - drag.start).length() < 3.0 {
 					return None;
 				}
+				if let Some(k) = &mut self.kinetics {
+					k.sample(at, ev.time);
+				}
 				drag.moved = true;
 				pan = at - drag.last;
 				drag.last = at;
 				self.flight = None;
 				match drag.gesture {
 					Gesture::Marker(i, start) => {
-						let pos = self.camera.drag_point(start, at - drag.start, size);
-						self.position(i, pos);
+						let delta = at - drag.start;
+						if let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
+							&& m.elasticity > 0.0
+							&& !reduced
+						{
+							k.follow(i, start, delta, size, ev.time);
+						} else {
+							if let Some(k) = &mut self.kinetics {
+								k.interrupt();
+							}
+							self.position(i, self.camera.drag_point(start, delta, size));
+						}
 						return self.hover(Some(i));
 					},
 					Gesture::Orbit => orbit = true,
@@ -212,8 +232,23 @@ impl Viewport {
 				}
 				self.drag = None;
 				match drag.gesture {
-					Gesture::Marker(i, _) if drag.moved => {
-						if let Some(layout) = &mut self.layout {
+					Gesture::Marker(i, origin) if drag.moved => {
+						if let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion) {
+							let speed = k.velocity(ev.time);
+							k.interrupt();
+							let delta = at - drag.start;
+							let snap = speed == Vec2::ZERO && delta.length() <= m.snap;
+							let drop = if snap {
+								origin
+							} else {
+								self.camera.drag_point(origin, delta, size)
+							};
+							self.position(i, drop);
+							if let Some(layout) = &mut self.layout {
+								let v = if reduced { Vec2::ZERO } else { speed * m.throw };
+								layout.release(i, self.camera.drag_point(origin, v, size) - origin);
+							}
+						} else if let Some(layout) = &mut self.layout {
 							layout.wake();
 						}
 						self.home = Camera::fit(&self.scene.points);
@@ -226,7 +261,23 @@ impl Viewport {
 					},
 					Gesture::Marker(i, _) => return self.select(Some(i), drag.toggle),
 					Gesture::Pan if !drag.moved => return self.select(None, false),
-					_ => return self.hover(self.pick(at, size)),
+					_ => {
+						if drag.moved
+							&& !reduced
+							&& let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
+							&& m.inertia > 0.0
+						{
+							k.coast(
+								self.camera,
+								matches!(drag.gesture, Gesture::Orbit),
+								size,
+								ev.time,
+								m.inertia,
+							);
+							return self.hover(None);
+						}
+						return self.hover(self.pick(at, size));
+					},
 				}
 			},
 			E::PointerCancel | E::LostPointerCapture => {
@@ -234,15 +285,41 @@ impl Viewport {
 				return self.hover(None);
 			},
 			E::PointerLeave => return self.hover(None),
-			E::Wheel => zoom = (-ev.delta.y * 0.002).exp(),
-			E::Magnify => zoom = ev.scale,
+			E::Wheel => {
+				zoom = (-ev.delta.y * 0.002).exp().clamp(0.1, 10.0);
+				if !ev.precise
+					&& !reduced
+					&& let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
+					&& m.inertia > 0.0
+				{
+					self.flight = None;
+					self.moved = true;
+					k.wheel(&mut self.camera, zoom, at, size, ev.time, m.inertia);
+					return self.hover(None);
+				}
+				if let Some(k) = &mut self.kinetics {
+					k.interrupt();
+				}
+			},
+			E::Magnify => {
+				if let Some(k) = &mut self.kinetics {
+					k.interrupt();
+				}
+				zoom = ev.scale;
+			},
 			E::DblClick | E::SmartMagnify => {
+				if let Some(k) = &mut self.kinetics {
+					k.interrupt();
+				}
 				if let Some(i) = self.pick(at, size) {
 					return Some(self.frame(Some(i), ev.time, reduced));
 				}
 				reset = true;
 			},
 			E::KeyDown => {
+				if let Some(k) = &mut self.kinetics {
+					k.interrupt();
+				}
 				anchor = size * 0.5;
 				orbit = ev.mods.shift;
 				match ev.key_press()?.latin_key() {
@@ -440,6 +517,153 @@ mod tests {
 			press(doc, Key::Escape);
 		}
 		doc.handle_input(InputEvent::PointerUp { x, y: 150.0, button, pointer, mods });
+	}
+
+	fn moving(pinned: bool) -> (Document, NodeId) {
+		let (mut doc, el) = mount();
+		let mut data = scene();
+		data.motion = Some(Motion { snap: 18.0, ..Default::default() });
+		data.simulation =
+			Some(Simulation { gravity: 0.0, repulsion: 0.0, attraction: 0.0, ..Default::default() });
+		data.constraints = vec![Constraint::default(); 3];
+		data.constraints[0].pinned = Some(pinned);
+		assert!(Viewport::show(&mut doc, el, data));
+		doc.update(1.0);
+		(doc, el)
+	}
+
+	fn pull(doc: &mut Document, x: f32, y: f32, dx: f32, button: PointerButton) {
+		let pointer = Pointer::MOUSE;
+		let mods = Modifiers::default();
+		doc.handle_input(InputEvent::PointerDown { x, y, button, clicks: 1, pointer, mods });
+		doc.update(17.0);
+		doc.handle_input(InputEvent::PointerMove { x: x + dx, y, pointer, mods });
+	}
+
+	fn lift(doc: &mut Document, x: f32, y: f32, button: PointerButton) {
+		doc.handle_input(InputEvent::PointerUp {
+			x,
+			y,
+			button,
+			pointer: Pointer::MOUSE,
+			mods: Modifiers::default(),
+		});
+	}
+
+	#[test]
+	fn elastic_grab_tracks_then_commits_and_hands_speed_only_to_free_bodies() {
+		for (pinned, reduced, pause) in
+			[(false, false, false), (true, false, false), (false, true, false), (false, false, true)]
+		{
+			let (mut doc, el) = moving(pinned);
+			doc.set_reduced_motion(reduced);
+			pull(&mut doc, 200., 150., 40., PointerButton::Primary);
+			{
+				let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+				let target = v
+					.camera
+					.drag_point(Vec3::ZERO, Vec2::new(40., 0.), Vec2::new(400., 300.));
+				assert_eq!(v.step(30., reduced), !reduced);
+				let x = v.scene.points[0].position.x;
+				if reduced {
+					assert_eq!(x, target.x);
+				} else {
+					assert!(x > 0. && x < target.x);
+				}
+			}
+			doc.update(if pause { 100. } else { 31. });
+			lift(&mut doc, 240., 150., PointerButton::Primary);
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			let drop = v.scene.points[0].position;
+			assert!(drop.x > 0.);
+			assert!(!v.step(110., false));
+			v.simulate(110., false);
+			v.simulate(130., false);
+			assert_eq!(v.scene.points[0].position.x > drop.x, !pinned && !pause && !reduced);
+		}
+	}
+
+	#[test]
+	fn slow_near_drop_snaps_but_a_flick_escapes_and_cancel_restores() {
+		for (pause, cancel) in [(true, false), (false, false), (false, true)] {
+			let (mut doc, el) = moving(false);
+			pull(&mut doc, 200., 150., 14., PointerButton::Primary);
+			doc.update(if pause { 90. } else { 20. });
+			if cancel {
+				press(&mut doc, Key::Escape);
+			}
+			lift(&mut doc, 214., 150., PointerButton::Primary);
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(!v.step(500., false));
+			assert_eq!(v.scene.points[0].position == Vec3::ZERO, pause || cancel);
+			drop(v);
+			let events = doc.state::<Vec<Interaction>>(el).unwrap();
+			assert_eq!(
+				events
+					.iter()
+					.filter(|a| matches!(a, Interaction::Move(..)))
+					.count(),
+				usize::from(!cancel)
+			);
+		}
+	}
+
+	#[test]
+	fn coast_is_interruptible_and_independent_of_frame_count() {
+		for button in [PointerButton::Primary, PointerButton::Secondary] {
+			let (mut doc, el) = moving(false);
+			pull(&mut doc, 30., 30., 20., button);
+			lift(&mut doc, 50., 30., button);
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			let released = v.camera;
+			assert!(v.step(50., false));
+			assert_ne!(v.camera, released);
+			assert!(!v.step(1500., false));
+			let settled = v.camera;
+			drop(v);
+			let (mut doc, el) = moving(false);
+			pull(&mut doc, 30., 30., 20., button);
+			lift(&mut doc, 50., 30., button);
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(!v.step(1500., false));
+			assert_eq!(settled, v.camera);
+			drop(v);
+			let (mut doc, el) = moving(false);
+			pull(&mut doc, 30., 30., 20., button);
+			lift(&mut doc, 50., 30., button);
+			press(&mut doc, Key::Home);
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(!v.step(80., false));
+			assert_eq!(v.camera, v.home);
+		}
+	}
+
+	#[test]
+	fn wheel_glide_preserves_total_zoom_and_cursor_anchor() {
+		let (mut doc, el) = moving(false);
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let mut camera = v.camera;
+		let size = Vec2::new(400., 300.);
+		let at = Vec2::new(75., 125.);
+		let mut expected = camera;
+		expected.zoom(2., at, size);
+		v.kinetics
+			.as_mut()
+			.unwrap()
+			.wheel(&mut camera, 2., at, size, 0., 0.7);
+		v.camera = camera;
+		assert!(v.step(16., false));
+		assert!((1.0..2.0).contains(&v.camera.zoom_ratio()));
+		assert!(!v.step(500., false));
+		assert!((v.camera.zoom_ratio() - 2.).abs() < 0.0001);
+		assert!(
+			v.camera
+				.screen(Vec3::ZERO, size)
+				.unwrap()
+				.0
+				.distance(expected.screen(Vec3::ZERO, size).unwrap().0)
+				< 0.01
+		);
 	}
 
 	#[test]

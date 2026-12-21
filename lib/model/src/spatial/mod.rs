@@ -7,6 +7,7 @@ mod forces;
 mod geometry;
 mod info;
 mod input;
+mod motion;
 mod placement;
 mod simulation;
 
@@ -17,6 +18,7 @@ use std::{
 
 pub use info::{Anchor, Information, Label, Reveal};
 pub use input::Interaction;
+pub use motion::Motion;
 use simulation::Layout;
 pub use simulation::{Constraint, Simulation};
 use stencil_color::Rgba8;
@@ -96,6 +98,8 @@ pub struct Scene {
 	pub ids:         Vec<Option<String>>,
 	/// Enable force-directed positioning of named markers.
 	pub simulation:  Option<Simulation>,
+	/// Optional pointer and camera dynamics.
+	pub motion:      Option<Motion>,
 	/// Empty or one entry per point, in point order.
 	pub constraints: Vec<Constraint>,
 	/// Optional projected names, relationships and component hosts.
@@ -114,6 +118,7 @@ pub struct Viewport {
 	scene:     Scene,
 	layout:    Option<Layout>,
 	drag:      Option<input::Drag>,
+	kinetics:  Option<Box<motion::Kinetics>>,
 	flight:    Option<input::Flight>,
 	history:   Vec<(Camera, bool)>,
 	hover:     Option<usize>,
@@ -176,7 +181,8 @@ impl Viewport {
 					}))) {
 			return false;
 		}
-		if !scene.info.valid(&scene)
+		if scene.motion.is_some_and(|m| !m.valid())
+			|| !scene.info.valid(&scene)
 			|| points.is_empty()
 			|| points.iter().any(|p| {
 				!p.position.is_finite()
@@ -209,6 +215,7 @@ impl Viewport {
 		let model = geometry::build(&scene.points, &scene.segments, layout.is_some());
 		if let Some((selected, hover)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
+				v.kinetics = scene.motion.map(|_| Box::default());
 				v.scene = scene;
 				v.layout = layout;
 				v.model = model;
@@ -238,6 +245,7 @@ impl Viewport {
 			home,
 			moved: false,
 			drag: None,
+			kinetics: scene.motion.map(|_| Box::default()),
 			scene,
 			layout,
 			hover: None,

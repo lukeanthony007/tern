@@ -109,6 +109,19 @@ for interactive children so they stay open as the pointer moves. Zoom
 thresholds and priorities are numbers from 0 to 100. Send `anchors:[]`
 and remove the children to clear attachments.
 
+With `chart-spatial-motion`, set `motion:{}` to give the chart physical
+movement. Omit it or set it to `null` for direct, unanimated movement. Four
+optional numbers tune it, and 0 turns each off. `inertia` (0–1, default 0.65)
+lets a pan or orbit coast after release and smooths stepped wheel zoom.
+`elasticity` (0–1, default 0.55) makes a dragged marker follow the pointer
+on a spring. `throw` (0–1, default 0.8) sets how far a flick carries an
+unpinned point of a simulation once released; points that are not simulated
+ignore it. `snap` (0–96 CSS pixels, default 0) returns a marker to where its
+drag began when it is dropped slowly within that distance; a fast flick
+escapes. Other fields are rejected. Reduced motion turns off coast, spring
+and throw but keeps snap. `spatial.move` reports where a marker was dropped,
+before any further simulation moves it.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

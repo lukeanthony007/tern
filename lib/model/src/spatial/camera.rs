@@ -23,7 +23,7 @@ const FOV: f32 = 50.0 * std::f32::consts::PI / 180.0;
 const FIT_MARGIN: f32 = 1.05;
 /// How much nearer (first) and farther (second) than the fit the camera may
 /// go: the fit distance over these.
-const ZOOM_RANGE: (f32, f32) = (1000.0, 0.02);
+pub(super) const ZOOM_RANGE: (f32, f32) = (1000.0, 0.02);
 /// The near plane at least this share of the target distance ahead.
 const NEAR_SHARE: f32 = 0.01;
 /// Largest fitted radius: the projection multiplies near by far, which must

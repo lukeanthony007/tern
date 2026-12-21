@@ -21,7 +21,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Spatial charts**: zoom to reveal labels, hover or select a marker to see details and connections, and interact with controls attached to points. Drag a named point to move it, double-click to focus or press F to frame a selection. In force-directed graphs press P to pin or release selected points while their neighbors settle.
+- **Spatial charts**: zoom to reveal labels, hover or select a marker to see details and connections, and interact with controls attached to points. Drag a named point to move it, double-click to focus or press F to frame a selection. In force-directed graphs press P to pin or release selected points while their neighbors settle. Charts that opt in coast after a pan or orbit, zoom smoothly, let dragged markers follow on a spring, fling simulated points and snap a slow drop back to where it began; reduced motion keeps only the snap.
 - **Desktop frame**: keep files and grouped agents under matching sidebar headers and resize either side smoothly.
 - **Interface zoom**: Ctrl+scroll over the desktop title bar or either sidebar to resize the interface independently. On PC hold Ctrl+Alt+Shift and press =, - or 0 to enlarge, shrink or reset it.
 - **Block zoom**: in a desktop frame, Ctrl+scroll over a block or use the font size shortcuts to resize its contents without scaling the window. Each block remembers its size when you reopen the session.

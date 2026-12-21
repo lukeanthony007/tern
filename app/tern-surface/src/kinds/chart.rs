@@ -369,7 +369,7 @@ fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	use stencil_math::Vec3;
 	use stencil_model::spatial::{
-		Anchor, Constraint, Information, Label, Point, Reveal, Segment, Simulation,
+		Anchor, Constraint, Information, Label, Motion, Point, Reveal, Segment, Simulation,
 	};
 	use stencil_ui::color::Rgba8;
 
@@ -398,6 +398,23 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 					"spacing" => config.spacing = n,
 					"clustering" => config.clustering = n,
 					"damping" => config.damping = n,
+					_ => return None,
+				}
+			}
+			Some(config.valid().then_some(config)?)
+		},
+	};
+	let motion = match p.get("motion") {
+		None | Some(Value::Null) => None,
+		Some(raw) => {
+			let mut config = Motion::default();
+			for (key, value) in raw.as_object()? {
+				let n = value.as_f64()? as f32;
+				match key.as_str() {
+					"inertia" => config.inertia = n,
+					"elasticity" => config.elasticity = n,
+					"throw" => config.throw = n,
+					"snap" => config.snap = n,
 					_ => return None,
 				}
 			}
@@ -533,6 +550,7 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		simulation,
 		constraints,
 		info,
+		motion,
 	})
 }
 
@@ -2369,6 +2387,43 @@ mod tests {
 		assert!(parse(&data).is_none());
 		data["simulation"] = Value::Null;
 		assert!(parse(&data).unwrap().simulation.is_none());
+	}
+
+	#[test]
+	fn spatial_motion_opts_in_with_bounded_coefficients() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let mut data = json!({"points":[{"x":0,"y":0,"z":0,"radius":1,"color":"#abc"}]});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		assert!(parse(&data).unwrap().motion.is_none());
+		data["motion"] = Value::Null;
+		assert!(parse(&data).unwrap().motion.is_none());
+		data["motion"] = json!({});
+		let defaults = parse(&data).unwrap().motion.unwrap();
+		assert_eq!(defaults.inertia, 0.65);
+		assert_eq!(defaults.elasticity, 0.55);
+		assert_eq!(defaults.throw, 0.8);
+		assert_eq!(defaults.snap, 0.0);
+		data["motion"] = json!({"inertia":0,"elasticity":1,"throw":0.5,"snap":96});
+		let set = parse(&data).unwrap().motion.unwrap();
+		assert_eq!(set.inertia, 0.0);
+		assert_eq!(set.elasticity, 1.0);
+		assert_eq!(set.throw, 0.5);
+		assert_eq!(set.snap, 96.0);
+		for bad in [
+			json!(false),
+			json!([]),
+			json!({"inertia":1.5}),
+			json!({"elasticity":-0.1}),
+			json!({"throw":"1"}),
+			json!({"snap":97}),
+			json!({"snap":-1}),
+			json!({"friction":0.5}),
+		] {
+			data["motion"] = bad;
+			assert!(parse(&data).is_none());
+		}
 	}
 
 	#[test]

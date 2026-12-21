@@ -134,6 +134,15 @@ impl Layout {
 		self.remaining = LIMIT;
 	}
 
+	/// Convert projected world units/second to the solver's fixed time step.
+	pub(super) fn release(&mut self, index: usize, velocity: Vec3) {
+		let body = &mut self.bodies[index];
+		if !body.pinned {
+			body.velocity = velocity * (STEP as f32 * 0.001);
+		}
+		self.wake();
+	}
+
 	pub(super) fn toggle(&mut self, selected: &BTreeSet<usize>) -> bool {
 		let pinned = selected.iter().any(|&i| !self.bodies[i].pinned);
 		for &i in selected {
