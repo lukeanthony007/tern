@@ -293,6 +293,34 @@ fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>) {
 	}
 }
 
+/// A point overrides the entire scene material: a plain star in a scene of
+/// bright hubs gets the normal star defaults, not the hub's glow.
+fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
+	use stencil_model::spatial::Material;
+	let props = Props(value.as_object()?);
+	let number = |key: &str, default: f32| match props.get(key) {
+		None => Some(default),
+		Some(v) => Some(v.as_f64()? as f32),
+	};
+	match props.str("kind")? {
+		"solid" if props.0.len() == 1 => Some(Material::Solid),
+		"star"
+			if props
+				.0
+				.keys()
+				.all(|k| matches!(k.as_str(), "kind" | "glow" | "core" | "falloff")) =>
+		{
+			let material = Material::Star {
+				glow:    number("glow", 1.0)?,
+				core:    number("core", 1.0)?,
+				falloff: number("falloff", 5.0)?,
+			};
+			material.valid().then_some(material)
+		},
+		_ => None,
+	}
+}
+
 /// Bound both the input and its expanded mesh before allocating. Reject the
 /// entire update rather than shifting indices when a point is malformed.
 fn scene(
@@ -310,6 +338,10 @@ fn scene(
 	if points.is_empty() || points.len() > 8192 || lines.len() > 32768 {
 		return None;
 	}
+	let default = match p.get("material") {
+		None | Some(Value::Null) => Default::default(),
+		Some(value) => spatial_material(value)?,
+	};
 	let mut vertices = Vec::with_capacity(points.len());
 	for entry in points {
 		let point = Props(entry.as_object()?);
@@ -317,7 +349,11 @@ fn scene(
 			Vec3::new(point.num("x")? as f32, point.num("y")? as f32, point.num("z")? as f32);
 		let color = Rgba8::parse_hex(point.str("color")?)?;
 		let radius = point.num("radius")? as f32;
-		vertices.push(Point { position, color, radius });
+		let material = match point.get("material") {
+			Some(value) => spatial_material(value)?,
+			None => default,
+		};
+		vertices.push(Point { position, color, radius, material });
 	}
 	let mut segments = Vec::with_capacity(lines.len());
 	for entry in lines {
@@ -2104,6 +2140,38 @@ mod tests {
 
 	fn close(a: f64, b: f64) -> bool {
 		(a - b).abs() < 1e-9 * b.abs().max(1.0)
+	}
+
+	#[test]
+	fn spatial_materials_replace_instead_of_merging() {
+		use serde_json::{Value, json};
+		use stencil_model::spatial::Material;
+
+		use super::{Props, scene};
+		let point = json!({"x":0,"y":0,"z":0,"radius":1,"color":"#abc"});
+		let mut data = json!({
+			"material":{"kind":"star","glow":3},
+			"points":[point,point,point]
+		});
+		data["points"][1]["material"] = json!({"kind":"solid"});
+		data["points"][2]["material"] = json!({"kind":"star","core":0});
+		let parse = |data: &Value| scene(Props(data.as_object().unwrap()));
+		let (points, _) = parse(&data).unwrap();
+		assert_eq!(points[0].material, Material::Star { glow: 3.0, core: 1.0, falloff: 5.0 });
+		assert_eq!(points[1].material, Material::Solid);
+		assert_eq!(points[2].material, Material::Star { glow: 1.0, core: 0.0, falloff: 5.0 });
+		data["material"] = Value::Null;
+		assert_eq!(parse(&data).unwrap().0[0].material, Material::Solid);
+		for bad in [
+			json!({"kind":"star","glow":-1}),
+			json!({"kind":"star","core":"1"}),
+			json!({"kind":"star","falloff":17}),
+			json!({"kind":"solid","glow":1}),
+			json!({"kind":"unknown"}),
+		] {
+			data["points"][2]["material"] = bad;
+			assert!(parse(&data).is_none());
+		}
 	}
 
 	#[test]

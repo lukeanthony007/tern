@@ -251,6 +251,46 @@ fn vs_point(v: VertexIn, @builtin(vertex_index) corner: u32) -> VertexOut {
 	return out;
 }
 
+struct StarOut {
+	@builtin(position) position: vec4<f32>,
+	@location(0) uv: vec2<f32>,
+	@location(1) @interpolate(flat) color: vec4<f32>,
+	@location(2) @interpolate(flat) glow: f32,
+	@location(3) @interpolate(flat) core: f32,
+	@location(4) @interpolate(flat) falloff: f32,
+}
+
+// Project a world-space radius on the camera's vertical axis. The length
+// of the clip matrix's Y row cancels view rotation. u.point is device px
+// per CSS px in the spatial viewport. Clamp the full halo, not the body.
+@vertex
+fn vs_star(v: VertexIn, @builtin(vertex_index) corner: u32) -> StarOut {
+	let p = place(v);
+	let c = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
+	let center = u.clip * vec4<f32>(p.position, 1.0);
+	let projection = length(vec3<f32>(u.clip[0].y, u.clip[1].y, u.clip[2].y));
+	let projected = 3.0 * v.uv.x * u.size.y * projection / max(center.w, 1e-8);
+	let diameter = clamp(projected, 3.0 * u.point, 180.0 * u.point);
+	let offset = c * diameter * center.w / max(u.size, vec2<f32>(1.0));
+	let pos = select(HIDDEN, center + vec4<f32>(offset, 0.0, 0.0), p.shown && center.w > 0.0);
+	return StarOut(pos, c, v.color, v.uv.y, v.uv1.x, v.uv1.y);
+}
+
+// White-hot center, tinted body and exponential halo. Feather the outer
+// edge even at the shallowest falloff. Max-channel coverage keeps the
+// additive sum premultiplied over transparent panes.
+@fragment
+fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
+	let r2 = dot(in.uv, in.uv);
+	let core = (1.0 - smoothstep(0.0, 0.05, r2)) * in.core;
+	let body = (1.0 - smoothstep(0.04, 0.16, r2)) * 0.9;
+	let halo = exp(-r2 * in.falloff) * (1.0 - smoothstep(0.65, 1.0, r2)) * 0.5 * in.glow;
+	let tint = in.color.rgb;
+	let peak = max(tint.r, max(tint.g, tint.b));
+	let light = min(vec3<f32>(1.0), tint * (body + halo) + vec3<f32>(core * peak * 0.7)) * in.color.a;
+	return vec4<f32>(light, max(light.r, max(light.g, light.b)));
+}
+
 // Screen-space derivatives of both vertex texture coordinate sets.
 struct Derivs {
 	uv0_x: vec2<f32>,

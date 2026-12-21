@@ -909,7 +909,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"hold",
 			"hibernate",
 			"links",
-			"chart-spatial"
+			"chart-spatial",
+			"chart-spatial-materials"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");

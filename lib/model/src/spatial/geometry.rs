@@ -1,6 +1,7 @@
-//! Spatial scene geometry: each [`Point`](super::Point) a lit, smoothly
-//! shaded sphere and each [`Segment`](super::Segment) a line between its two
-//! points' centers, one [`Model`] drawn in two parts.
+//! Spatial scene geometry: each solid [`Point`](super::Point) a lit, smoothly
+//! shaded sphere, each star point a glowing sprite and each
+//! [`Segment`](super::Segment) a line between its two points' centers, one
+//! [`Model`] drawn in up to three parts.
 
 use std::{
 	collections::HashMap,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use stencil_color::Rgba;
-use stencil_math::Vec3;
+use stencil_math::{Vec2, Vec3};
 
 use crate::{Model, ModelAlpha, ModelMaterial, ModelPart, ModelVertex, Topology};
 
@@ -85,28 +86,42 @@ fn subdivide(coarse: &Sphere) -> Sphere {
 	Sphere { normals, indices }
 }
 
-/// The model of `points` as spheres (part 0) and `segments` as lines
-/// (part 1), in world units. The caller has checked every position and
-/// radius is finite, every segment end names a point, and the counts fit
-/// `u32` indices.
+/// The model of `points` and `segments` in world units: solid points as
+/// spheres (part 0), segments as lines (part 1), star points as glowing
+/// sprites (part 2), so lines draw before the stars blending over them. The
+/// caller has checked every position and radius is finite, every segment end
+/// names a point, and the counts fit `u32` indices.
 ///
 /// Spheres shade Blinn-Phong with a soft white highlight under the
 /// default [`ModelLighting::Studio`](crate::ModelLighting::Studio), one-sided
 /// and opaque (a point's alpha is ignored). Lines are unlit, 1 device px,
-/// their color as given; alpha below 255 blends them over the spheres.
+/// their color as given; alpha below 255 blends them over the spheres. A
+/// star is one vertex at its center, its color and alpha as given, carrying
+/// its world radius and glow in `uv` and its core and falloff in `uv1`.
 pub(super) fn build(points: &[super::Point], segments: &[super::Segment]) -> Arc<Model> {
-	let sphere = sphere_for(points.len());
-	let mut vertices = Vec::with_capacity(points.len() * sphere.normals.len() + segments.len() * 2);
-	let mut indices = Vec::with_capacity(points.len() * sphere.indices.len() + segments.len() * 2);
-	for point in points {
-		let first = vertices.len() as u32;
-		vertices.extend(sphere.normals.iter().map(|&normal| ModelVertex {
-			position: point.position + normal * point.radius,
-			normal,
-			color: point.color,
-			..ModelVertex::default()
-		}));
-		indices.extend(sphere.indices.iter().map(|&i| first + i));
+	let stars = points
+		.iter()
+		.filter(|p| matches!(p.material, super::Material::Star { .. }))
+		.count();
+	let solids = points.len() - stars;
+	let sphere = (solids != 0).then(|| sphere_for(solids));
+	let unlit = segments.len() * 2 + stars;
+	let mut vertices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.normals.len()) + unlit);
+	let mut indices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.indices.len()) + unlit);
+	if let Some(sphere) = sphere {
+		for point in points {
+			if !matches!(point.material, super::Material::Solid) {
+				continue;
+			}
+			let first = vertices.len() as u32;
+			vertices.extend(sphere.normals.iter().map(|&normal| ModelVertex {
+				position: point.position + normal * point.radius,
+				normal,
+				color: point.color,
+				..ModelVertex::default()
+			}));
+			indices.extend(sphere.indices.iter().map(|&i| first + i));
+		}
 	}
 	let spheres = indices.len() as u32;
 	for segment in segments {
@@ -119,9 +134,24 @@ pub(super) fn build(points: &[super::Point], segments: &[super::Segment]) -> Arc
 		}));
 	}
 	let lines = indices.len() as u32;
+	for point in points {
+		let super::Material::Star { glow, core, falloff } = point.material else {
+			continue;
+		};
+		indices.push(vertices.len() as u32);
+		vertices.push(ModelVertex {
+			position: point.position,
+			color: point.color,
+			uv: Vec2::new(point.radius, glow),
+			uv1: Vec2::new(core, falloff),
+			..ModelVertex::default()
+		});
+	}
+	let sprites = indices.len() as u32;
 	let parts = vec![
 		ModelPart { topology: Topology::Triangles, range: 0..spheres, material: 0 },
 		ModelPart { topology: Topology::Lines, range: spheres..lines, material: 1 },
+		ModelPart { topology: Topology::Stars, range: lines..sprites, material: 2 },
 	];
 	let materials = vec![
 		ModelMaterial {
@@ -133,13 +163,23 @@ pub(super) fn build(points: &[super::Point], segments: &[super::Segment]) -> Arc
 			..ModelMaterial::default()
 		},
 		ModelMaterial { diffuse: Some(Rgba::WHITE), ..ModelMaterial::default() },
+		ModelMaterial {
+			diffuse: Some(Rgba::WHITE),
+			alpha: ModelAlpha::Blend,
+			..ModelMaterial::default()
+		},
 	];
 	Arc::new(Model::new(vertices, indices, parts, materials, Vec::new()))
 }
 
 #[cfg(test)]
 mod tests {
-	use super::*;
+	use stencil_color::Rgba8;
+
+	use super::{
+		super::{Material, Point, Segment},
+		*,
+	};
 
 	#[test]
 	fn sphere_triangles_face_outward_over_unit_vertices() {
@@ -156,5 +196,59 @@ mod tests {
 				assert!((b - a).cross(c - a).dot(a + b + c) > 0.0, "culled from outside");
 			}
 		}
+	}
+
+	fn point(x: f32, material: Material) -> Point {
+		Point { position: Vec3::X * x, color: Rgba8::new(200, 160, 90, 128), radius: 0.5, material }
+	}
+
+	const STAR: Material = Material::Star { glow: 2.0, core: 0.5, falloff: 8.0 };
+
+	#[test]
+	fn mixed_scene_draws_spheres_then_lines_then_one_vertex_stars() {
+		let points = [
+			point(0.0, Material::Solid),
+			point(1.0, STAR),
+			point(2.0, Material::Solid),
+			point(3.0, STAR),
+		];
+		let segments = [Segment { ends: [1, 2], color: Rgba8::new(10, 20, 30, 40) }, Segment {
+			ends:  [3, 0],
+			color: Rgba8::new(10, 20, 30, 40),
+		}];
+		let model = build(&points, &segments);
+		let parts = model.parts();
+		assert_eq!(parts.iter().map(|p| p.topology).collect::<Vec<_>>(), [
+			Topology::Triangles,
+			Topology::Lines,
+			Topology::Stars
+		]);
+		let sphere = sphere_for(2);
+		assert_eq!(parts[0].range.len(), 2 * sphere.indices.len());
+		let vertex = |i: u32| model.vertices()[model.indices()[i as usize] as usize];
+		let ends: Vec<_> = parts[1].range.clone().map(|i| vertex(i).position).collect();
+		assert_eq!(ends, [1.0, 2.0, 3.0, 0.0].map(|x| Vec3::X * x));
+		let stars: Vec<_> = parts[2].range.clone().map(vertex).collect();
+		assert_eq!(stars.len(), 2);
+		for (star, x) in stars.iter().zip([1.0, 3.0]) {
+			assert_eq!(star.position, Vec3::X * x);
+			assert_eq!(star.color, points[1].color);
+			assert_eq!(star.uv, Vec2::new(0.5, 2.0));
+			assert_eq!(star.uv1, Vec2::new(0.5, 8.0));
+		}
+		assert_eq!(model.materials()[parts[2].material as usize].alpha, ModelAlpha::Blend);
+		assert_eq!(model.materials()[parts[0].material as usize].alpha, ModelAlpha::Opaque);
+	}
+
+	#[test]
+	fn an_all_star_scene_tessellates_no_spheres() {
+		let points = [point(0.0, STAR), point(1.0, STAR), point(2.0, STAR)];
+		let segments = [Segment { ends: [0, 2], color: Rgba8::new(1, 2, 3, 255) }];
+		let model = build(&points, &segments);
+		assert_eq!(model.vertices().len(), points.len() + 2);
+		assert_eq!(model.parts().iter().map(|p| p.topology).collect::<Vec<_>>(), [
+			Topology::Lines,
+			Topology::Stars
+		]);
 	}
 }

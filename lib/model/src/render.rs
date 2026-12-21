@@ -297,8 +297,8 @@ enum Cull {
 }
 
 /// Every pipeline, in [`ModelPipes::index`] order: triangles per pass and
-/// cull, then lines and points opaque and blending.
-const PIPELINES: [(Topology, Pass, Cull); 13] = [
+/// cull, then lines and points opaque and blending, then additive stars.
+const PIPELINES: [(Topology, Pass, Cull); 14] = [
 	(Topology::Triangles, Pass::Opaque, Cull::None),
 	(Topology::Triangles, Pass::Opaque, Cull::Back),
 	(Topology::Triangles, Pass::Opaque, Cull::Front),
@@ -312,6 +312,7 @@ const PIPELINES: [(Topology, Pass, Cull); 13] = [
 	(Topology::Lines, Pass::Blend, Cull::None),
 	(Topology::Points, Pass::Opaque, Cull::None),
 	(Topology::Points, Pass::Blend, Cull::None),
+	(Topology::Stars, Pass::Blend, Cull::None),
 ];
 
 /// The sampler index of a map's wrap along one axis.
@@ -346,7 +347,7 @@ struct ModelPipes {
 	/// 1×1 opaque white: the texture of slots without a map.
 	white:           gpu::Texture,
 	/// In [`PIPELINES`] order.
-	pipelines:       [gpu::Pipeline; 13],
+	pipelines:       [gpu::Pipeline; PIPELINES.len()],
 	/// The backdrop, drawn first over the whole render.
 	backdrop:        gpu::Pipeline,
 }
@@ -448,6 +449,7 @@ impl ModelPipes {
 				Topology::Points => {
 					(gpu::Topology::TriangleStrip, Step::Instance, "vs_point", "fs_unlit")
 				},
+				Topology::Stars => (gpu::Topology::TriangleStrip, Step::Instance, "vs_star", "fs_star"),
 			};
 			(primitive, step, vertex, fragment, pass, cull, coverage)
 		};
@@ -478,7 +480,11 @@ impl ModelPipes {
 					Cull::Front => gpu::Cull::Front,
 				},
 				format: TARGET_FORMAT,
-				blend: Some(Blend::OVER),
+				blend: Some(if spec.0 == Topology::Stars {
+					Blend::both([gpu::Factor::One, gpu::Factor::One])
+				} else {
+					Blend::OVER
+				}),
 				depth: Some(DepthState { compare: Compare::Less, write: pass != Pass::Blend }),
 				samples,
 				alpha_to_coverage: coverage,
@@ -531,6 +537,7 @@ impl ModelPipes {
 			},
 			Topology::Lines => 9 + blend,
 			Topology::Points => 11 + blend,
+			Topology::Stars => 13,
 		}
 	}
 }
@@ -729,7 +736,7 @@ impl ModelGpu {
 		let mut draws = Vec::with_capacity(model.parts().len());
 		for (at, part) in model.parts().iter().enumerate() {
 			let material = &model.materials()[part.material as usize];
-			let range = if part.topology == Topology::Points {
+			let range = if matches!(part.topology, Topology::Points | Topology::Stars) {
 				let start = point_sources.len() as u32;
 				point_sources.extend_from_slice(
 					&model.indices()[part.range.start as usize..part.range.end as usize],
@@ -1586,7 +1593,7 @@ fn encode_render(
 		let pipeline = ModelPipes::index(d.topology, d.pass, cull);
 		pass.pipeline(&pipes.pipelines[pipeline]);
 		pass.bind(1, &data.materials[d.material], &[]);
-		if d.topology == Topology::Points {
+		if matches!(d.topology, Topology::Points | Topology::Stars) {
 			let Some(points) = &data.points else {
 				continue;
 			};

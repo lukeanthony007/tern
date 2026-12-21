@@ -66,6 +66,13 @@ Pass `points` with world coordinates `x`, `y`, `z`, positive `radius` and hex
 Use `grow:1` in a bounded column or set `height` in pixels. Drag to pan,
 right-drag to orbit, scroll to zoom toward the pointer and double-click to fit.
 
+With `chart-spatial-materials`, the chart's `material` defaults to
+`{"kind":"solid"}`. Use `{"kind":"star","glow":1,"core":1,"falloff":5}`
+for luminous particles. Those three optional values set halo intensity (0–4),
+white center intensity (0–2) and how quickly the halo fades (1–16). A point's
+own material replaces the chart material. Stars add light to each other,
+respect color alpha and shrink with distance. Solid markers block light.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

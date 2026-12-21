@@ -17,7 +17,40 @@ use stencil_ui::{
 use self::camera::Camera;
 use crate::{Model, ModelNode, ModelState};
 
-/// A solid marker, in world coordinates.
+/// Shading of a marker. Solid surfaces occlude light; stars add light
+/// without obscuring one another.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Material {
+	/// Studio-lit sphere.
+	#[default]
+	Solid,
+	/// A camera-facing particle with a world-space body and a soft halo.
+	Star {
+		/// Halo intensity (0 to 4).
+		glow:    f32,
+		/// White center intensity (0 to 2).
+		core:    f32,
+		/// Exponential falloff with squared radial distance (1 to 16).
+		falloff: f32,
+	},
+}
+
+impl Material {
+	/// Whether all intensities and the radial falloff are in range.
+	#[must_use]
+	pub fn valid(self) -> bool {
+		match self {
+			Self::Solid => true,
+			Self::Star { glow, core, falloff } => {
+				(0.0..=4.0).contains(&glow)
+					&& (0.0..=2.0).contains(&core)
+					&& (1.0..=16.0).contains(&falloff)
+			},
+		}
+	}
+}
+
+/// A marker in world coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point {
 	/// Center in the scene.
@@ -26,6 +59,8 @@ pub struct Point {
 	pub color:    Rgba8,
 	/// Radius in the same units as position.
 	pub radius:   f32,
+	/// How the marker interacts with light.
+	pub material: Material,
 }
 
 /// A line between two markers.
@@ -71,6 +106,7 @@ impl Viewport {
 				!p.position.is_finite()
 					|| p.position.abs().max_element() > 1.0e6
 					|| !(0.0001..=1.0e6).contains(&p.radius)
+					|| !p.material.valid()
 			})
 			|| segments
 				.iter()
@@ -223,8 +259,12 @@ mod tests {
 		doc.style(el)
 			.set(Property::Width, 400.0)
 			.set(Property::Height, 300.0);
-		let point =
-			Point { position: Vec3::ZERO, radius: 1.0, color: Rgba8::new(240, 120, 80, 255) };
+		let point = Point {
+			position: Vec3::ZERO,
+			radius:   1.0,
+			color:    Rgba8::new(240, 120, 80, 255),
+			material: Material::Solid,
+		};
 		assert!(Viewport::show(&mut doc, el, &[point], &[]));
 		doc.update(0.0);
 		let camera = |doc: &Document| doc.painted::<Viewport>(el).unwrap().camera;

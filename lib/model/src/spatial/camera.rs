@@ -200,7 +200,12 @@ mod tests {
 	use super::*;
 
 	fn point(x: f32, y: f32, z: f32, radius: f32) -> Point {
-		Point { position: Vec3::new(x, y, z), color: Rgba8::new(255, 255, 255, 255), radius }
+		Point {
+			position: Vec3::new(x, y, z),
+			color: Rgba8::new(255, 255, 255, 255),
+			radius,
+			material: Default::default(),
+		}
 	}
 
 	fn cloud() -> Vec<Point> {
