@@ -53,10 +53,8 @@
 			top: var(--ws-row);
 			bottom: var(--ws-gap);
 			flex-direction: column;
-			&.window {
-				top: var(--ws-top);
-				padding-top: calc(var(--ws-h) + var(--ws-top));
-			}
+			/* A full-window divider reaches the title bar, not the header. */
+			&.window > .su-grip { top: calc(0px - var(--ws-h) - var(--ws-top)); }
 			&.folded { display: none; }
 		}
 		.ws-left { left: 0; width: var(--ws-left); }
@@ -71,10 +69,16 @@
 		.ws-header {
 			flex: none;
 			display: flex;
-			height: 32px;
+			height: var(--ws-h);
 			align-items: center;
 			justify-content: space-between;
-			padding: 0 6px;
+			padding: 0 var(--ws-bar);
+			.ws-button { flex: none; }
+		}
+		/* Match the visible pair without coupling the two resize handles. */
+		&:has(.ws-left:not(.folded)):has(.ws-right:not(.folded)) {
+			.ws-header { width: min(var(--ws-left), var(--ws-right)); }
+			.ws-right .ws-header { align-self: flex-end; }
 		}
 		.ws-view {
 			min-width: 0;

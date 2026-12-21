@@ -21,7 +21,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Desktop frame**: keep files and grouped agents on opposite sides of your tabs, switch sidebar views and resize either side without rearranging panes.
+- **Desktop frame**: keep files and grouped agents under matching sidebar headers, switch views and resize either side without rearranging panes.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
 - **Style preferences**: share an accent, corner radius, shadow depth and motion across your workspace, including its native surfaces. Accent text adjusts for contrast whenever the theme changes.
 - **Session films**: turn a local `tern record` session into a video with `tern film DIR`, or direct a Lua film with camera moves, lifted controls and music. Preview and export from the DevTools Recorder, or render stills and contact sheets from the command line. Recordings can include private terminal output and typed text; review the result before sharing it
