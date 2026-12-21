@@ -82,6 +82,18 @@ units on release. Persist moved positions in the next update. Ctrl/Command-click
 toggles membership, F frames the selection, Escape returns to the prior view,
 and Home fits the whole scene. Unnamed points remain scenery.
 
+With `chart-spatial-simulation`, set `simulation:{}` to lay out named points
+by their links. Omit it or set it to `null` for authored positions. The
+optional coefficients are `spacing` (0.001–10000 world units, default 1),
+`repulsion` (0–10, default 0.035), and four values from 0 to 1: `gravity`
+(0.004), `attraction` (0.06), `clustering` (0.018) and `damping` (0.18).
+Only named points participate. Give them a `cluster` name to pull them
+together or `pinned:true` to hold one in place. Dragging moves even a pin.
+P toggles the selection and reports `spatial.pin` with `{selected,pinned}`.
+An update retains motion by id. Omit `pinned` to retain user pins; send
+`false` to release one, or `true` with changed coordinates to reposition it.
+Reduced motion pauses simulation without disabling manual movement.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

@@ -33,11 +33,17 @@ static SPHERES: LazyLock<[Sphere; 3]> = LazyLock::new(|| {
 });
 
 /// The finest sphere `points` spheres fit [`SPHERE_VERTEX_BUDGET`] with.
-fn sphere_for(points: usize) -> &'static Sphere {
+fn sphere_for(points: usize, dynamic: bool) -> &'static Sphere {
+	// Bound the amount of solid geometry streamed per simulation frame.
+	let budget = if dynamic {
+		1 << 17
+	} else {
+		SPHERE_VERTEX_BUDGET
+	};
 	let spheres = &*SPHERES;
 	spheres
 		.iter()
-		.find(|s| points.saturating_mul(s.normals.len()) <= SPHERE_VERTEX_BUDGET)
+		.find(|s| points.saturating_mul(s.normals.len()) <= budget)
 		.unwrap_or(&spheres[2])
 }
 
@@ -98,13 +104,17 @@ fn subdivide(coarse: &Sphere) -> Sphere {
 /// their color as given; alpha below 255 blends them over the spheres. A
 /// star is one vertex at its center, its color and alpha as given, carrying
 /// its world radius and glow in `uv` and its core and falloff in `uv1`.
-pub(super) fn build(points: &[super::Point], segments: &[super::Segment]) -> Arc<Model> {
+pub(super) fn build(
+	points: &[super::Point],
+	segments: &[super::Segment],
+	dynamic: bool,
+) -> Arc<Model> {
 	let stars = points
 		.iter()
 		.filter(|p| matches!(p.material, super::Material::Star { .. }))
 		.count();
 	let solids = points.len() - stars;
-	let sphere = (solids != 0).then(|| sphere_for(solids));
+	let sphere = (solids != 0).then(|| sphere_for(solids, dynamic));
 	let unlit = segments.len() * 2 + stars;
 	let mut vertices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.normals.len()) + unlit);
 	let mut indices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.indices.len()) + unlit);
@@ -191,14 +201,36 @@ impl super::Viewport {
 		let stride = if solids == 0 {
 			0
 		} else {
-			sphere_for(solids).normals.len()
+			sphere_for(solids, self.layout.is_some()).normals.len()
 		};
 		let lines = stride * solids;
 		let mut star = lines + self.scene.segments.len() * 2;
 		let mut solid = 0;
 		let mut state = ModelState { version: self.look.version + 1, ..Default::default() };
-		let changed =
-			|i| active.contains(&i) || self.painted.contains(&i) || self.displaced.contains(&i);
+		// A moving graph updates both ends of many links. Upload one contiguous
+		// patch rather than allocating and submitting a buffer per body and edge.
+		let mut batch = self.layout.as_ref().map(|_| source.to_vec());
+		let changed = |i| {
+			self.layout.is_some()
+				|| active.contains(&i)
+				|| self.painted.contains(&i)
+				|| self.displaced.contains(&i)
+		};
+		fn patch<'a>(
+			state: &'a mut ModelState,
+			batch: &'a mut Option<Vec<ModelVertex>>,
+			source: &[ModelVertex],
+			first: usize,
+			count: usize,
+		) -> &'a mut [ModelVertex] {
+			if let Some(all) = batch {
+				return &mut all[first..first + count];
+			}
+			state
+				.vertices
+				.push((first as u32, source[first..first + count].to_vec()));
+			&mut state.vertices.last_mut().unwrap().1
+		}
 		for (i, p) in points.iter().enumerate() {
 			let (first, count) = match p.material {
 				Material::Solid => {
@@ -213,10 +245,10 @@ impl super::Viewport {
 			if !changed(i) {
 				continue;
 			}
-			let mut vertices = source[first..first + count].to_vec();
+			let vertices = patch(&mut state, &mut batch, source, first, count);
 			let hot = self.hover == Some(i);
 			let selected = self.selected.contains(&i);
-			for v in &mut vertices {
+			for v in vertices {
 				match p.material {
 					Material::Solid => {
 						v.position = p.position + v.normal * p.radius;
@@ -236,7 +268,6 @@ impl super::Viewport {
 					},
 				}
 			}
-			state.vertices.push((first as u32, vertices));
 		}
 		for (i, edge) in self.scene.segments.iter().enumerate() {
 			let ends = edge.ends.map(|j| j as usize);
@@ -244,7 +275,7 @@ impl super::Viewport {
 				continue;
 			}
 			let first = lines + i * 2;
-			let mut vertices = source[first..first + 2].to_vec();
+			let vertices = patch(&mut state, &mut batch, source, first, 2);
 			let lit = ends.iter().any(|j| active.contains(j));
 			for (v, j) in vertices.iter_mut().zip(ends) {
 				v.position = points[j].position;
@@ -255,7 +286,9 @@ impl super::Viewport {
 					}
 				}
 			}
-			state.vertices.push((first as u32, vertices));
+		}
+		if let Some(all) = batch {
+			state.vertices.push((0, all));
 		}
 		self.painted = active;
 		self.look = Arc::new(state);
@@ -307,14 +340,14 @@ mod tests {
 			ends:  [3, 0],
 			color: Rgba8::new(10, 20, 30, 40),
 		}];
-		let model = build(&points, &segments);
+		let model = build(&points, &segments, false);
 		let parts = model.parts();
 		assert_eq!(parts.iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Triangles,
 			Topology::Lines,
 			Topology::Stars
 		]);
-		let sphere = sphere_for(2);
+		let sphere = sphere_for(2, false);
 		assert_eq!(parts[0].range.len(), 2 * sphere.indices.len());
 		let vertex = |i: u32| model.vertices()[model.indices()[i as usize] as usize];
 		let ends: Vec<_> = parts[1].range.clone().map(|i| vertex(i).position).collect();
@@ -335,7 +368,7 @@ mod tests {
 	fn an_all_star_scene_tessellates_no_spheres() {
 		let points = [point(0.0, STAR), point(1.0, STAR), point(2.0, STAR)];
 		let segments = [Segment { ends: [0, 2], color: Rgba8::new(1, 2, 3, 255) }];
-		let model = build(&points, &segments);
+		let model = build(&points, &segments, false);
 		assert_eq!(model.vertices().len(), points.len() + 2);
 		assert_eq!(model.parts().iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Lines,

@@ -911,7 +911,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"links",
 			"chart-spatial",
 			"chart-spatial-materials",
-			"chart-spatial-input"
+			"chart-spatial-input",
+			"chart-spatial-simulation"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");

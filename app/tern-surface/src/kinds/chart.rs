@@ -94,6 +94,9 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 				Interaction::Focus(item, selected) => {
 					("spatial.focus", json!({ "item":item,"selected":selected }))
 				},
+				Interaction::Pin(selected, pinned) => {
+					("spatial.pin", json!({"selected":selected,"pinned":pinned}))
+				},
 				Interaction::Move(item, pos) => {
 					("spatial.move", json!({ "item":item,"x":pos.x,"y":pos.y,"z":pos.z }))
 				},
@@ -343,7 +346,7 @@ fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
 /// entire update rather than shifting indices when a point is malformed.
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	use stencil_math::Vec3;
-	use stencil_model::spatial::{Point, Segment};
+	use stencil_model::spatial::{Constraint, Point, Segment, Simulation};
 	use stencil_ui::color::Rgba8;
 
 	let points = p.get("points")?.as_array()?;
@@ -358,6 +361,26 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		None | Some(Value::Null) => Default::default(),
 		Some(value) => spatial_material(value)?,
 	};
+	let simulation = match p.get("simulation") {
+		None | Some(Value::Null) => None,
+		Some(raw) => {
+			let mut config = Simulation::default();
+			for (key, value) in raw.as_object()? {
+				let n = value.as_f64()? as f32;
+				match key.as_str() {
+					"gravity" => config.gravity = n,
+					"attraction" => config.attraction = n,
+					"repulsion" => config.repulsion = n,
+					"spacing" => config.spacing = n,
+					"clustering" => config.clustering = n,
+					"damping" => config.damping = n,
+					_ => return None,
+				}
+			}
+			Some(config.valid().then_some(config)?)
+		},
+	};
+	let mut constraints = Vec::new();
 	let mut vertices = Vec::with_capacity(points.len());
 	let mut ids = Vec::new();
 	for entry in points {
@@ -367,6 +390,25 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 				ids.resize(points.len(), None);
 			}
 			ids[vertices.len()] = Some(id.as_str()?.to_owned());
+		}
+		if point.get("pinned").is_some() || point.get("cluster").is_some() {
+			if simulation.is_none() || point.str("id").is_none() {
+				return None;
+			}
+			if constraints.is_empty() {
+				constraints.resize(points.len(), Constraint::default());
+			}
+			let c = &mut constraints[vertices.len()];
+			if let Some(v) = point.get("pinned") {
+				c.pinned = Some(v.as_bool()?);
+			}
+			if let Some(v) = point.get("cluster") {
+				let name = v.as_str()?;
+				if name.trim().is_empty() || name.len() > 128 {
+					return None;
+				}
+				c.cluster = Some(name.to_owned());
+			}
 		}
 		let position =
 			Vec3::new(point.num("x")? as f32, point.num("y")? as f32, point.num("z")? as f32);
@@ -390,7 +432,10 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		let color = Rgba8::parse_hex(line.str("color")?)?;
 		segments.push(Segment { ends, color });
 	}
-	Some(stencil_model::spatial::Scene { points: vertices, segments, ids })
+	if simulation.is_some() && ids.is_empty() {
+		return None;
+	}
+	Some(stencil_model::spatial::Scene { points: vertices, segments, ids, simulation, constraints })
 }
 
 /// What a line or area chart is built for: another shape rebuilds it.
@@ -2163,6 +2208,39 @@ mod tests {
 
 	fn close(a: f64, b: f64) -> bool {
 		(a - b).abs() < 1e-9 * b.abs().max(1.0)
+	}
+
+	#[test]
+	fn spatial_simulation_requires_named_bodies_and_valid_coefficients() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let mut data = json!({"points":[{"id":"hub","x":0,"y":0,"z":0,"radius":1,"color":"#abc","pinned":true,"cluster":"first"}],"simulation":{"gravity":0,"spacing":2}});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		let parsed = parse(&data).unwrap();
+		assert_eq!(parsed.simulation.unwrap().spacing, 2.0);
+		assert_eq!(parsed.constraints[0].pinned, Some(true));
+		assert_eq!(parsed.constraints[0].cluster.as_deref(), Some("first"));
+		for bad in [
+			json!(null),
+			json!(false),
+			json!({"gravity":2}),
+			json!({"damping":"0"}),
+			json!({"spacing":0}),
+			json!({"repel":1}),
+		] {
+			data["simulation"] = bad;
+			assert!(parse(&data).is_none());
+		}
+		data["simulation"] = json!({});
+		data["points"][0].as_object_mut().unwrap().remove("id");
+		assert!(parse(&data).is_none());
+		let p = data["points"][0].as_object_mut().unwrap();
+		p.remove("pinned");
+		p.remove("cluster");
+		assert!(parse(&data).is_none());
+		data["simulation"] = Value::Null;
+		assert!(parse(&data).unwrap().simulation.is_none());
 	}
 
 	#[test]

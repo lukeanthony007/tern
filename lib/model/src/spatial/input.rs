@@ -12,6 +12,8 @@ pub enum Interaction {
 	Select(Option<String>, Vec<String>),
 	/// The marker's new world coordinates.
 	Move(String, Vec3),
+	/// The selected ids and their new common pin state.
+	Pin(Vec<String>, bool),
 	/// Focused marker and framed group; an empty group returns to a prior view.
 	Focus(Option<String>, Vec<String>),
 }
@@ -31,6 +33,15 @@ pub(super) struct Drag {
 	moved:   bool,
 	toggle:  bool,
 	button:  PointerButton,
+}
+
+impl Drag {
+	pub(super) fn marker(self) -> Option<usize> {
+		match self.gesture {
+			Gesture::Marker(i, _) => Some(i),
+			_ => None,
+		}
+	}
 }
 
 pub(super) struct Flight {
@@ -130,7 +141,11 @@ impl Viewport {
 			return;
 		}
 		self.scene.points[i].position = pos;
-		self.displaced.insert(i);
+		if let Some(layout) = &mut self.layout {
+			layout.wake();
+		} else {
+			self.displaced.insert(i);
+		}
 		self.dirty = true;
 	}
 
@@ -198,6 +213,9 @@ impl Viewport {
 				self.drag = None;
 				match drag.gesture {
 					Gesture::Marker(i, _) if drag.moved => {
+						if let Some(layout) = &mut self.layout {
+							layout.wake();
+						}
 						self.home = Camera::fit(&self.scene.points);
 						self.camera.update_bounds(self.home);
 						self.moved = true;
@@ -241,6 +259,10 @@ impl Viewport {
 							return Some(Interaction::Focus(None, vec![]));
 						}
 						return self.select(None, false);
+					},
+					Key::Char('p' | 'P') => {
+						let pinned = self.layout.as_mut()?.toggle(&self.selected);
+						return Some(Interaction::Pin(self.names(), pinned));
 					},
 					Key::Char('f' | 'F') => return Some(self.frame(None, ev.time, reduced)),
 					Key::Left | Key::Char('a') => pan.x = 32.0,
@@ -299,6 +321,7 @@ impl Viewport {
 			E::KeyDown if !ev.mods.primary && !ev.mods.secondary && !ev.mods.alt => {
 				let Some(press) = ev.key_press() else { return };
 				match press.latin_key() {
+					Key::Char('p' | 'P') if v.layout.is_some() && !v.selected.is_empty() => {},
 					Key::Char('f' | 'F') if !v.selected.is_empty() => {},
 					Key::Escape if capture || !v.history.is_empty() || !v.selected.is_empty() => {},
 					Key::Char('0' | 'a' | 'd' | 'w' | 's' | '=' | '+' | '-')
@@ -359,9 +382,10 @@ mod tests {
 			material: Material::Star { glow: 1.0, core: 1.0, falloff: 5.0 },
 		};
 		Scene {
-			points:   vec![point(0.0), point(-1.0), point(1.0)],
-			ids:      vec![Some("center".into()), Some("left".into()), Some("right".into())],
+			points: vec![point(0.0), point(-1.0), point(1.0)],
+			ids: vec![Some("center".into()), Some("left".into()), Some("right".into())],
 			segments: vec![Segment { ends: [0, 2], color: Rgba8::new(150, 170, 240, 60) }],
+			..Default::default()
 		}
 	}
 
@@ -411,6 +435,94 @@ mod tests {
 			press(doc, Key::Escape);
 		}
 		doc.handle_input(InputEvent::PointerUp { x, y: 150.0, button, pointer, mods });
+	}
+
+	#[test]
+	fn pinned_drag_survives_reordering_and_releases_into_the_layout() {
+		let (mut doc, el) = mount();
+		let simulated = || Scene { simulation: Some(Simulation::default()), ..scene() };
+		assert!(Viewport::show(&mut doc, el, simulated()));
+		gesture(&mut doc, 200.0, false, false);
+		press(&mut doc, Key::Char('p'));
+		assert_eq!(
+			doc.state::<Vec<Interaction>>(el).unwrap().last(),
+			Some(&Interaction::Pin(vec!["center".into()], true))
+		);
+		gesture(&mut doc, 245.0, false, false);
+		let anchor = doc.painted::<Viewport>(el).unwrap().scene.points[0].position;
+		assert!(anchor.x > 0.0);
+		let mut updated = simulated();
+		updated.ids.swap(0, 2);
+		updated.points.swap(0, 2);
+		updated.ids[1] = Some("replacement".into());
+		updated.points[1].position = Vec3::X * -4.0;
+		assert!(Viewport::show(&mut doc, el, updated));
+		{
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert_eq!(v.scene.points[1].position.x, -4.0);
+			v.simulate(0.0, false);
+			v.simulate(20.0, false);
+			assert_eq!(v.scene.points[2].position, anchor);
+			assert_ne!(v.scene.points[1].position.x, -4.0);
+			v.highlight();
+			assert_eq!(v.look.vertices[0].1[1].position, anchor);
+			assert_eq!(v.look.vertices[0].1[0].position, v.scene.points[0].position);
+		}
+		press(&mut doc, Key::Char('p'));
+		assert_eq!(
+			doc.state::<Vec<Interaction>>(el).unwrap().last(),
+			Some(&Interaction::Pin(vec!["center".into()], false))
+		);
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		v.simulate(40.0, false);
+		assert_ne!(v.scene.points[2].position, anchor);
+		drop(v);
+		let mut next = simulated();
+		next.points[0].position = Vec3::Y;
+		next.constraints = vec![Constraint::default(); 3];
+		next.constraints[0].pinned = Some(true);
+		assert!(Viewport::show(&mut doc, el, next));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().scene.points[0].position, Vec3::Y);
+		assert!(Viewport::show(&mut doc, el, scene()));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().scene.points[0].position, Vec3::ZERO);
+	}
+
+	#[test]
+	fn simulation_sleeps_respects_reduced_motion_and_keeps_velocity_across_updates() {
+		let (mut doc, el) = mount();
+		let graph = || Scene {
+			simulation: Some(Simulation {
+				gravity: 0.01,
+				repulsion: 0.0,
+				attraction: 0.0,
+				..Default::default()
+			}),
+			..scene()
+		};
+		assert!(Viewport::show(&mut doc, el, graph()));
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		assert!(!v.simulate(0.0, true));
+		assert!(!v.simulate(1000.0, true));
+		assert_eq!(v.scene.points[1].position.x, -1.0);
+		assert!(v.simulate(1100.0, false));
+		assert!(v.simulate(1120.0, false));
+		let first = v.scene.points[1].position.x;
+		assert!(first > -1.0);
+		drop(v);
+		assert!(Viewport::show(&mut doc, el, graph()));
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		assert_eq!(v.scene.points[1].position.x, first);
+		v.simulate(1200.0, false);
+		v.simulate(1220.0, false);
+		assert!(v.scene.points[1].position.x - first > first + 1.0);
+		assert!((1..=650).any(|i| !v.simulate(1220.0 + 17.0 * i as f64, false)));
+		let sleeping = v.scene.points[1].position;
+		assert!(!v.simulate(40000.0, false));
+		assert_eq!(v.scene.points[1].position, sleeping);
+		v.position(1, Vec3::Y);
+		assert!(v.simulate(40020.0, false));
+		v.simulate(40040.0, false);
+		assert_ne!(v.scene.points[1].position, Vec3::Y);
 	}
 
 	#[test]

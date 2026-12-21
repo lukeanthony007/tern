@@ -21,7 +21,7 @@ versions (`src/changelog.rs`).
 
 ### Added
 
-- **Spatial charts**: explore luminous stars and solid markers in 3D. Drag a named point to move it, double-click to focus or press F to frame a selection.
+- **Spatial charts**: explore luminous stars and solid markers in 3D. Drag a named point to move it, double-click to focus or press F to frame a selection. In force-directed graphs press P to pin or release selected points while their neighbors settle.
 - **Desktop frame**: keep files and grouped agents under matching sidebar headers and resize either side smoothly.
 - **Interface zoom**: Ctrl+scroll over the desktop title bar or either sidebar to resize the interface independently. On PC hold Ctrl+Alt+Shift and press =, - or 0 to enlarge, shrink or reset it.
 - **Block zoom**: in a desktop frame, Ctrl+scroll over a block or use the font size shortcuts to resize its contents without scaling the window. Each block remembers its size when you reopen the session.

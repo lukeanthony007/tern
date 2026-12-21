@@ -3,8 +3,10 @@
 //! changes the view.
 
 mod camera;
+mod forces;
 mod geometry;
 mod input;
+mod simulation;
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -12,6 +14,8 @@ use std::{
 };
 
 pub use input::Interaction;
+use simulation::Layout;
+pub use simulation::{Constraint, Simulation};
 use stencil_color::Rgba8;
 use stencil_gfx::Radii;
 use stencil_math::{Vec2, Vec3};
@@ -82,11 +86,15 @@ pub struct Segment {
 #[derive(Default)]
 pub struct Scene {
 	/// World-space markers.
-	pub points:   Vec<Point>,
+	pub points:      Vec<Point>,
 	/// Connections indexed into `points`.
-	pub segments: Vec<Segment>,
+	pub segments:    Vec<Segment>,
 	/// Stable keys retained across changes of order.
-	pub ids:      Vec<Option<String>>,
+	pub ids:         Vec<Option<String>>,
+	/// Enable force-directed positioning of named markers.
+	pub simulation:  Option<Simulation>,
+	/// Empty or one entry per point, in point order.
+	pub constraints: Vec<Constraint>,
 }
 
 /// A scene mounted on one element. Its camera, drag and GPU resources have the
@@ -99,6 +107,7 @@ pub struct Viewport {
 	camera:    Camera,
 	moved:     bool,
 	scene:     Scene,
+	layout:    Option<Layout>,
 	drag:      Option<input::Drag>,
 	flight:    Option<input::Flight>,
 	history:   Vec<(Camera, bool)>,
@@ -113,7 +122,8 @@ impl Painted for Viewport {
 	fn paint(&mut self, cx: &mut PaintCx<'_>) {
 		let rect = cx.content.raw();
 		if rect.w > 0.0 && rect.h > 0.0 {
-			if self.step(cx.now, cx.doc.reduced_motion) {
+			let flying = self.step(cx.now, cx.doc.reduced_motion);
+			if self.simulate(cx.now, cx.doc.reduced_motion) || flying {
 				cx.request_frame();
 			}
 			if self.dirty {
@@ -131,8 +141,8 @@ impl Viewport {
 	/// Mount on an empty element, or replace the geometry in place. An untouched
 	/// camera fits the new bounds; after navigation, reset fits the latest data.
 	/// Invalid geometry leaves the element alone.
-	pub fn show(doc: &mut Document, el: NodeId, scene: Scene) -> bool {
-		let Scene { points, segments, ids } = &scene;
+	pub fn show(doc: &mut Document, el: NodeId, mut scene: Scene) -> bool {
+		let Scene { ref points, ref segments, ref ids, simulation, ref constraints } = scene;
 		let mut named = HashMap::new();
 		if !ids.is_empty() && ids.len() != points.len() {
 			return false;
@@ -143,6 +153,19 @@ impl Viewport {
 			{
 				return false;
 			}
+		}
+		if simulation.is_some_and(|config| named.is_empty() || !config.valid())
+			|| (!constraints.is_empty()
+				&& (simulation.is_none()
+					|| constraints.len() != points.len()
+					|| constraints.iter().enumerate().any(|(i, c)| {
+						(c.pinned.is_some() || c.cluster.is_some()) && ids[i].is_none()
+							|| c
+								.cluster
+								.as_ref()
+								.is_some_and(|s| s.trim().is_empty() || s.len() > 128)
+					}))) {
+			return false;
 		}
 		if points.is_empty()
 			|| points.iter().any(|p| {
@@ -157,9 +180,11 @@ impl Viewport {
 		{
 			return false;
 		}
-		let home = Camera::fit(points);
-		let model = geometry::build(points, segments);
+		let mut layout = Layout::new(&scene);
 		let retained = doc.painted::<Self>(el).map(|old| {
+			if let Some(layout) = &mut layout {
+				layout.inherit(&mut scene.points, constraints, &named, &old);
+			}
 			let selected = old
 				.selected
 				.iter()
@@ -170,9 +195,12 @@ impl Viewport {
 				.and_then(|i| named.get(old.scene.ids[i].as_deref()?).copied());
 			(selected, hover)
 		});
+		let home = Camera::fit(&scene.points);
+		let model = geometry::build(&scene.points, &scene.segments, layout.is_some());
 		if let Some((selected, hover)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
 				v.scene = scene;
+				v.layout = layout;
 				v.model = model;
 				v.look = Arc::default();
 				v.drag = None;
@@ -200,6 +228,7 @@ impl Viewport {
 			moved: false,
 			drag: None,
 			scene,
+			layout,
 			hover: None,
 			selected: BTreeSet::new(),
 			displaced: BTreeSet::new(),
