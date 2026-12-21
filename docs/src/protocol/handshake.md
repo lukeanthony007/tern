@@ -73,6 +73,15 @@ white center intensity (0–2) and how quickly the halo fades (1–16). A point'
 own material replaces the chart material. Stars add light to each other,
 respect color alpha and shrink with distance. Solid markers block light.
 
+With `chart-spatial-input`, give points unique `id` strings (1–128 UTF-8 bytes)
+to make them interactive. A chart sends `action` events with a JSON string
+`value`: `spatial.hover` carries `{item}` (null on exit), `spatial.select` and
+`spatial.focus` carry `{item,selected}` (the clicked id or null, and the list
+of selected or framed ids), and `spatial.move` carries `{item,x,y,z}` in world
+units on release. Persist moved positions in the next update. Ctrl/Command-click
+toggles membership, F frames the selection, Escape returns to the prior view,
+and Home fits the whole scene. Unnamed points remain scenery.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

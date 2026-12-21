@@ -172,6 +172,97 @@ pub(super) fn build(points: &[super::Point], segments: &[super::Segment]) -> Arc
 	Arc::new(Model::new(vertices, indices, parts, materials, Vec::new()))
 }
 
+impl super::Viewport {
+	/// Only touch vertices of active markers and their incident edges.
+	/// Edits persist on the GPU, so restore the previous highlights too.
+	pub(super) fn highlight(&mut self) {
+		use std::collections::BTreeSet;
+
+		use super::Material;
+		use crate::ModelState;
+
+		let active: BTreeSet<_> = self.selected.iter().copied().chain(self.hover).collect();
+		let points = &self.scene.points;
+		let source = self.model.vertices();
+		let solids = points
+			.iter()
+			.filter(|p| p.material == Material::Solid)
+			.count();
+		let stride = if solids == 0 {
+			0
+		} else {
+			sphere_for(solids).normals.len()
+		};
+		let lines = stride * solids;
+		let mut star = lines + self.scene.segments.len() * 2;
+		let mut solid = 0;
+		let mut state = ModelState { version: self.look.version + 1, ..Default::default() };
+		let changed =
+			|i| active.contains(&i) || self.painted.contains(&i) || self.displaced.contains(&i);
+		for (i, p) in points.iter().enumerate() {
+			let (first, count) = match p.material {
+				Material::Solid => {
+					solid += stride;
+					(solid - stride, stride)
+				},
+				Material::Star { .. } => {
+					star += 1;
+					(star - 1, 1)
+				},
+			};
+			if !changed(i) {
+				continue;
+			}
+			let mut vertices = source[first..first + count].to_vec();
+			let hot = self.hover == Some(i);
+			let selected = self.selected.contains(&i);
+			for v in &mut vertices {
+				match p.material {
+					Material::Solid => {
+						v.position = p.position + v.normal * p.radius;
+						if hot || selected {
+							for channel in &mut v.color.0[..3] {
+								*channel += (255 - *channel) / if selected { 2 } else { 3 };
+							}
+						}
+					},
+					Material::Star { .. } => {
+						v.position = p.position;
+						if hot || selected {
+							v.uv.x *= if selected { 1.6 } else { 1.3 };
+							v.uv.y = (v.uv.y + if selected { 1.5 } else { 0.8 }).min(4.0);
+							v.color.0[3] = 255;
+						}
+					},
+				}
+			}
+			state.vertices.push((first as u32, vertices));
+		}
+		for (i, edge) in self.scene.segments.iter().enumerate() {
+			let ends = edge.ends.map(|j| j as usize);
+			if !ends.into_iter().any(changed) {
+				continue;
+			}
+			let first = lines + i * 2;
+			let mut vertices = source[first..first + 2].to_vec();
+			let lit = ends.iter().any(|j| active.contains(j));
+			for (v, j) in vertices.iter_mut().zip(ends) {
+				v.position = points[j].position;
+				if lit && v.color.0[3] != 0 {
+					v.color.0[3] = v.color.0[3].max(210);
+					for channel in &mut v.color.0[..3] {
+						*channel += (255 - *channel) / 3;
+					}
+				}
+			}
+			state.vertices.push((first as u32, vertices));
+		}
+		self.painted = active;
+		self.look = Arc::new(state);
+		self.dirty = false;
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use stencil_color::Rgba8;

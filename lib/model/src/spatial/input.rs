@@ -1,0 +1,489 @@
+//! Pointer capture owns one gesture from press to release. Picking uses
+//! pane-local pixels, never the window origin or the device scale.
+
+use super::*;
+
+/// Typed notifications sent up through the document. Moves commit on release.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Interaction {
+	/// Entered a marker or left it for empty space.
+	Hover(Option<String>),
+	/// The clicked marker and the entire new selection.
+	Select(Option<String>, Vec<String>),
+	/// The marker's new world coordinates.
+	Move(String, Vec3),
+	/// Focused marker and framed group; an empty group returns to a prior view.
+	Focus(Option<String>, Vec<String>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Gesture {
+	Pan,
+	Orbit,
+	Marker(usize, Vec3),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+	gesture: Gesture,
+	start:   Vec2,
+	last:    Vec2,
+	moved:   bool,
+	toggle:  bool,
+	button:  PointerButton,
+}
+
+pub(super) struct Flight {
+	from:  Camera,
+	to:    Camera,
+	start: f64,
+}
+
+impl Viewport {
+	pub(super) fn step(&mut self, now: f64, reduced: bool) -> bool {
+		let Some(flight) = &self.flight else {
+			return false;
+		};
+		let t = ((now - flight.start) / 320.0).clamp(0.0, 1.0) as f32;
+		if reduced || t >= 1.0 {
+			self.camera = flight.to;
+			self.flight = None;
+			return false;
+		}
+		self.camera = flight.from.interpolate(flight.to, t * t * (3.0 - 2.0 * t));
+		true
+	}
+
+	fn fly(&mut self, to: Camera, now: f64, reduced: bool) {
+		self.flight = Some(Flight { from: self.camera, to, start: now });
+		self.step(now, reduced);
+		self.moved = true;
+	}
+
+	fn names(&self) -> Vec<String> {
+		self
+			.selected
+			.iter()
+			.filter_map(|&i| self.scene.ids[i].clone())
+			.collect()
+	}
+
+	fn pick(&self, at: Vec2, size: Vec2) -> Option<usize> {
+		if self.scene.ids.is_empty() {
+			return None;
+		}
+		self
+			.camera
+			.pick(&self.scene.points, &self.scene.ids, at, size)
+	}
+
+	fn hover(&mut self, hit: Option<usize>) -> Option<Interaction> {
+		if self.hover == hit {
+			return None;
+		}
+		self.hover = hit;
+		self.dirty = true;
+		Some(Interaction::Hover(hit.and_then(|i| self.scene.ids[i].clone())))
+	}
+
+	fn select(&mut self, hit: Option<usize>, toggle: bool) -> Option<Interaction> {
+		if !toggle {
+			if self.selected.len() == usize::from(hit.is_some())
+				&& self.selected.first().copied() == hit
+			{
+				return None;
+			}
+			self.selected.clear();
+		}
+		if let Some(i) = hit {
+			if !self.selected.insert(i) && toggle {
+				self.selected.remove(&i);
+			}
+		}
+		self.dirty = true;
+		Some(Interaction::Select(hit.and_then(|i| self.scene.ids[i].clone()), self.names()))
+	}
+
+	fn frame(&mut self, hit: Option<usize>, now: f64, reduced: bool) -> Interaction {
+		let indices = if let Some(i) = hit {
+			vec![i]
+		} else {
+			self.selected.iter().copied().collect()
+		};
+		let to = self.camera.framed(&self.scene.points, &indices);
+		if self.history.len() == 32 {
+			self.history.remove(0);
+		}
+		self.history.push((self.camera, self.moved));
+		self.fly(to, now, reduced);
+		Interaction::Focus(
+			hit.and_then(|i| self.scene.ids[i].clone()),
+			indices
+				.iter()
+				.filter_map(|&i| self.scene.ids[i].clone())
+				.collect(),
+		)
+	}
+
+	fn position(&mut self, i: usize, pos: Vec3) {
+		if !pos.is_finite() || pos.abs().max_element() > 1e6 {
+			return;
+		}
+		self.scene.points[i].position = pos;
+		self.displaced.insert(i);
+		self.dirty = true;
+	}
+
+	fn cancel(&mut self) {
+		if let Some(Drag { gesture: Gesture::Marker(i, pos), moved: true, .. }) = self.drag.take() {
+			self.position(i, pos);
+		}
+	}
+
+	fn handle(&mut self, ev: &Event, at: Vec2, size: Vec2, reduced: bool) -> Option<Interaction> {
+		use EventKind as E;
+		let mut pan = Vec2::ZERO;
+		let mut zoom = 1.0;
+		let mut orbit = false;
+		let mut anchor = at;
+		let mut reset = false;
+		match ev.kind {
+			E::PointerDown => {
+				if self.drag.is_some() {
+					return None;
+				}
+				let gesture = if ev.button == PointerButton::Secondary || ev.mods.shift {
+					Gesture::Orbit
+				} else if let Some(i) = self.pick(at, size) {
+					Gesture::Marker(i, self.scene.points[i].position)
+				} else {
+					Gesture::Pan
+				};
+				self.drag = Some(Drag {
+					gesture,
+					start: at,
+					last: at,
+					moved: false,
+					toggle: ev.mods.primary || ev.mods.secondary,
+					button: ev.button,
+				});
+				return None;
+			},
+			E::PointerMove => {
+				let Some(drag) = self.drag.as_mut() else {
+					return self.hover(self.pick(at, size));
+				};
+				if !drag.moved && (at - drag.start).length() < 3.0 {
+					return None;
+				}
+				drag.moved = true;
+				pan = at - drag.last;
+				drag.last = at;
+				self.flight = None;
+				match drag.gesture {
+					Gesture::Marker(i, start) => {
+						let pos = self.camera.drag_point(start, at - drag.start, size);
+						self.position(i, pos);
+						return self.hover(Some(i));
+					},
+					Gesture::Orbit => orbit = true,
+					Gesture::Pan => {},
+				}
+			},
+			E::PointerUp => {
+				let drag = self.drag?;
+				if ev.button != drag.button {
+					return None;
+				}
+				self.drag = None;
+				match drag.gesture {
+					Gesture::Marker(i, _) if drag.moved => {
+						self.home = Camera::fit(&self.scene.points);
+						self.camera.update_bounds(self.home);
+						self.moved = true;
+						return Some(Interaction::Move(
+							self.scene.ids[i].clone()?,
+							self.scene.points[i].position,
+						));
+					},
+					Gesture::Marker(i, _) => return self.select(Some(i), drag.toggle),
+					Gesture::Pan if !drag.moved => return self.select(None, false),
+					_ => return self.hover(self.pick(at, size)),
+				}
+			},
+			E::PointerCancel | E::LostPointerCapture => {
+				self.cancel();
+				return self.hover(None);
+			},
+			E::PointerLeave => return self.hover(None),
+			E::Wheel => zoom = (-ev.delta.y * 0.002).exp(),
+			E::Magnify => zoom = ev.scale,
+			E::DblClick | E::SmartMagnify => {
+				if let Some(i) = self.pick(at, size) {
+					return Some(self.frame(Some(i), ev.time, reduced));
+				}
+				reset = true;
+			},
+			E::KeyDown => {
+				anchor = size * 0.5;
+				orbit = ev.mods.shift;
+				match ev.key_press()?.latin_key() {
+					Key::Char('0') | Key::Home => reset = true,
+					Key::Escape => {
+						if self.drag.is_some() {
+							self.cancel();
+							return self.hover(None);
+						}
+						if let Some((mut to, moved)) = self.history.pop() {
+							to.update_bounds(self.home);
+							self.fly(to, ev.time, reduced);
+							self.moved = moved;
+							return Some(Interaction::Focus(None, vec![]));
+						}
+						return self.select(None, false);
+					},
+					Key::Char('f' | 'F') => return Some(self.frame(None, ev.time, reduced)),
+					Key::Left | Key::Char('a') => pan.x = 32.0,
+					Key::Right | Key::Char('d') => pan.x = -32.0,
+					Key::Up | Key::Char('w') => pan.y = 32.0,
+					Key::Down | Key::Char('s') => pan.y = -32.0,
+					Key::Char('=' | '+') => zoom = 1.2,
+					Key::Char('-') => zoom = 1.0 / 1.2,
+					_ => return None,
+				}
+			},
+			_ => return None,
+		}
+		self.flight = None;
+		if reset {
+			self.history.clear();
+			self.reset();
+			return (!self.scene.ids.is_empty()).then(|| Interaction::Focus(None, vec![]));
+		}
+		self.moved = true;
+		if zoom != 1.0 {
+			self.camera.zoom(zoom.clamp(0.1, 10.0), anchor, size);
+		} else if orbit {
+			self.camera.orbit(pan);
+		} else {
+			self.camera.pan(pan, size);
+		}
+		self.hover(None)
+	}
+
+	pub(super) fn input(doc: &mut Document, ev: &mut Event) {
+		use EventKind as E;
+		let el = ev.current;
+		let Some(v) = doc.painted::<Self>(el) else {
+			return;
+		};
+		let capture = v.drag.is_some();
+		if capture
+			&& matches!(ev.kind, E::Wheel | E::Magnify | E::KeyDown)
+			&& ev.key != Some(Key::Escape)
+		{
+			ev.prevent();
+			ev.stop();
+			return;
+		}
+		let passive = matches!(ev.kind, E::PointerMove | E::PointerLeave) && !capture;
+		match ev.kind {
+			E::PointerDown
+				if matches!(ev.button, PointerButton::Primary | PointerButton::Secondary) => {},
+			E::PointerMove | E::PointerLeave if capture || !v.scene.ids.is_empty() => {},
+			E::PointerUp | E::PointerCancel | E::LostPointerCapture if capture => {},
+			E::Wheel if !ev.mods.primary && ev.delta.y != 0.0 => {},
+			E::Magnify if ev.phase != ScrollPhase::None => {},
+			E::DblClick if ev.button == PointerButton::Primary => {},
+			E::SmartMagnify => {},
+			E::KeyDown if !ev.mods.primary && !ev.mods.secondary && !ev.mods.alt => {
+				let Some(press) = ev.key_press() else { return };
+				match press.latin_key() {
+					Key::Char('f' | 'F') if !v.selected.is_empty() => {},
+					Key::Escape if capture || !v.history.is_empty() || !v.selected.is_empty() => {},
+					Key::Char('0' | 'a' | 'd' | 'w' | 's' | '=' | '+' | '-')
+					| Key::Home
+					| Key::Left
+					| Key::Right
+					| Key::Up
+					| Key::Down => {},
+					_ => return,
+				}
+			},
+			_ => return,
+		}
+		drop(v);
+		if !passive {
+			ev.prevent();
+			ev.stop();
+		}
+		if ev.kind == E::PointerDown {
+			doc.focus(el);
+			doc.set_pointer_capture(el);
+		}
+		let rect = doc.rect(el).raw();
+		let at = Vec2::new(ev.x - rect.x, ev.y - rect.y);
+		let size = Vec2::new(rect.w, rect.h);
+		let Some(mut v) = doc.painted_mut::<Self>(el) else {
+			return;
+		};
+		let action = v.handle(ev, at, size, doc.reduced_motion);
+		// Camera travel invalidates a stationary pointer's previous hit.
+		let leave = matches!(action, Some(Interaction::Focus(..)))
+			.then(|| v.hover(None))
+			.flatten();
+		drop(v);
+		if let Some(leave) = leave {
+			doc.emit(el, leave);
+		}
+		if !passive || action.is_some() {
+			doc.mark_paint(el);
+		}
+		if let Some(action) = action {
+			doc.emit(el, action);
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use stencil_ui::{InputEvent, Modifiers, Pointer, Tag, css::Property};
+
+	use super::*;
+
+	fn scene() -> Scene {
+		let point = |x| Point {
+			position: Vec3::new(x, 0.0, 0.0),
+			radius:   0.22,
+			color:    Rgba8::new(90, 150, 220, 255),
+			material: Material::Star { glow: 1.0, core: 1.0, falloff: 5.0 },
+		};
+		Scene {
+			points:   vec![point(0.0), point(-1.0), point(1.0)],
+			ids:      vec![Some("center".into()), Some("left".into()), Some("right".into())],
+			segments: vec![Segment { ends: [0, 2], color: Rgba8::new(150, 170, 240, 60) }],
+		}
+	}
+
+	fn mount() -> (Document, NodeId) {
+		let mut doc = Document::new();
+		doc.set_viewport(640.0, 480.0, 1.0);
+		let el = doc.create(Tag::Div);
+		doc.append(doc.body(), el);
+		doc.style(el)
+			.set(Property::Width, 400.0)
+			.set(Property::Height, 300.0);
+		doc.set_state(el, Vec::<Interaction>::new());
+		doc.receive_action::<Interaction>(el, |doc, el, a| {
+			doc.state_mut::<Vec<Interaction>>(el)
+				.unwrap()
+				.push(a.clone());
+			true
+		});
+		assert!(Viewport::show(&mut doc, el, scene()));
+		doc.update(0.0);
+		(doc, el)
+	}
+
+	fn press(doc: &mut Document, key: Key) {
+		doc.handle_input(InputEvent::KeyDown {
+			key,
+			mods: Modifiers::default(),
+			repeat: false,
+			physical: Default::default(),
+		});
+	}
+
+	fn gesture(doc: &mut Document, x: f32, toggle: bool, cancel: bool) {
+		let mods = Modifiers { primary: toggle, ..Default::default() };
+		let pointer = Pointer::MOUSE;
+		let button = PointerButton::Primary;
+		doc.handle_input(InputEvent::PointerDown {
+			x: 200.0,
+			y: 150.0,
+			button,
+			clicks: 1,
+			pointer,
+			mods,
+		});
+		doc.handle_input(InputEvent::PointerMove { x, y: 150.0, pointer, mods });
+		if cancel {
+			press(doc, Key::Escape);
+		}
+		doc.handle_input(InputEvent::PointerUp { x, y: 150.0, button, pointer, mods });
+	}
+
+	#[test]
+	fn dragging_commits_once_moves_the_link_and_never_pans() {
+		let (mut doc, el) = mount();
+		let home = doc.painted::<Viewport>(el).unwrap().camera;
+		gesture(&mut doc, 241.0, false, true);
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().scene.points[0].position, Vec3::ZERO);
+		gesture(&mut doc, 241.0, false, false);
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let position = v.scene.points[0].position;
+		assert!(position.x > 0.0 && position.z == 0.0);
+		assert_eq!(
+			v.camera.view(Vec2::new(400.0, 300.0)).view,
+			home.view(Vec2::new(400.0, 300.0)).view
+		);
+		v.highlight();
+		let line = v
+			.look
+			.vertices
+			.iter()
+			.find(|(first, _)| *first == 0)
+			.unwrap();
+		assert_eq!(line.1[0].position, position);
+		assert_eq!(line.1[1].position, v.scene.points[2].position);
+		let moves: Vec<_> = doc
+			.state::<Vec<Interaction>>(el)
+			.unwrap()
+			.iter()
+			.filter(|a| matches!(a, Interaction::Move(..)))
+			.cloned()
+			.collect();
+		assert_eq!(moves, [Interaction::Move("center".into(), position)]);
+	}
+
+	#[test]
+	fn selection_survives_reordering_and_camera_return_restores_the_pose() {
+		let (mut doc, el) = mount();
+		let home = doc.painted::<Viewport>(el).unwrap().camera;
+		gesture(&mut doc, 201.0, false, false);
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().names(), ["center"]);
+		gesture(&mut doc, 200.0, false, false);
+		assert_eq!(
+			doc.state::<Vec<Interaction>>(el)
+				.unwrap()
+				.iter()
+				.filter(|e| matches!(e, Interaction::Select(..)))
+				.count(),
+			1
+		);
+		gesture(&mut doc, 200.0, true, false);
+		assert!(doc.painted::<Viewport>(el).unwrap().selected.is_empty());
+		gesture(&mut doc, 200.0, false, false);
+		let mut data = scene();
+		data.points.swap(0, 1);
+		data.ids.swap(0, 1);
+		assert!(Viewport::show(&mut doc, el, data));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().names(), ["center"]);
+		let mut invalid = scene();
+		invalid.ids[2] = Some("left".into());
+		assert!(!Viewport::show(&mut doc, el, invalid));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().names(), ["center"]);
+		press(&mut doc, Key::Char('f'));
+		{
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(v.step(160.0, false));
+			let middle = v.camera;
+			assert_ne!(home, middle);
+			assert!(!v.step(321.0, false));
+			assert_ne!(middle, v.camera);
+		}
+		doc.set_reduced_motion(true);
+		press(&mut doc, Key::Escape);
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().camera, home);
+	}
+}

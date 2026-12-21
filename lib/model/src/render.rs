@@ -679,28 +679,30 @@ struct PartDraw {
 /// A model's GPU data in one renderer, cached by [`Model::id`].
 #[derive(Debug)]
 struct ModelGpu {
-	source:        Weak<Model>,
-	vertices:      gpu::Buffer,
-	indices:       gpu::Buffer,
+	source:         Weak<Model>,
+	vertices:       gpu::Buffer,
+	indices:        gpu::Buffer,
 	/// The vertices point parts index, gathered in index order (instanced).
-	points:        Option<gpu::Buffer>,
+	points:         Option<gpu::Buffer>,
 	/// Per gathered point: the vertex it copies.
-	point_sources: Vec<u32>,
+	point_sources:  Vec<u32>,
+	/// Spatial instances are consecutive; imported point clouds need not be.
+	ordered_points: bool,
 	/// Opaque parts first, then translucent ones, each in model order.
-	draws:         Vec<PartDraw>,
+	draws:          Vec<PartDraw>,
 	/// Every material's uniform, [`MATERIAL_SLOT`] apart.
-	material_buf:  gpu::Buffer,
+	material_buf:   gpu::Buffer,
 	/// Per material: its uniform, maps and samplers.
-	materials:     Vec<gpu::Bindings>,
+	materials:      Vec<gpu::Bindings>,
 	/// Per model texture: its upload, shared with other models of the image.
-	maps:          Vec<Arc<gpu::Texture>>,
+	maps:           Vec<Arc<gpu::Texture>>,
 	/// [`ModelState::version`] whose material and vertex edits the buffers
 	/// hold.
-	edited:        Option<u64>,
+	edited:         Option<u64>,
 	/// The resources of its renders gfx still keeps.
-	renders:       Vec<ModelRender>,
+	renders:        Vec<ModelRender>,
 	/// Last frame that drew it.
-	used:          u64,
+	used:           u64,
 }
 
 impl ModelGpu {
@@ -820,6 +822,7 @@ impl ModelGpu {
 			vertices,
 			indices,
 			points,
+			ordered_points: point_sources.is_sorted(),
 			point_sources,
 			draws,
 			material_buf,
@@ -866,9 +869,18 @@ impl ModelGpu {
 				continue;
 			};
 			// Runs of gathered points copying consecutive patched vertices.
-			let mut at = 0;
+			let mut at = if self.ordered_points {
+				self
+					.point_sources
+					.partition_point(|&source| source < *first)
+			} else {
+				0
+			};
 			while at < self.point_sources.len() {
 				let source = self.point_sources[at] as usize;
+				if self.ordered_points && source >= end {
+					break;
+				}
 				if !(start..end).contains(&source) {
 					at += 1;
 					continue;

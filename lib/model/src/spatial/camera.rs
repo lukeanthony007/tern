@@ -6,12 +6,15 @@
 //! its orientation, never read back as angles, so there is no pole: a drag
 //! can carry the view over the top and all the way round, any number of
 //! times, and what is up on screen stays up on screen.
+//!
+//! It also answers what lies under the pointer, carries a dragged point at
+//! its depth, frames a selection and blends between two views for a flight.
 
 use stencil_color::Rgba;
 use stencil_math::{DVec3, Mat4, Quat, Vec2, Vec3, camera::rh::proj::directx::perspective};
 use stencil_mesh::orbit::{RADIANS_PER_PX, vertical_fov};
 
-use super::Point;
+use super::{Material, Point};
 use crate::ModelView;
 
 /// Field of view across the viewport's narrower axis, radians.
@@ -32,6 +35,15 @@ const MIN_RELATIVE_RADIUS: f64 = 1e-5;
 /// Widest and tallest aspect a view takes; past them the field of view
 /// degenerates.
 const ASPECT_RANGE: (f32, f32) = (1e-3, 1e3);
+/// Smallest pick radius around a point's projected center, CSS px.
+const PICK_RADIUS: f32 = 5.0;
+/// A star sprite's radius over its world radius (`vs_star`).
+const STAR_SPRITE: f32 = 3.0;
+/// A star sprite's narrowest and widest diameter, CSS px (`vs_star`).
+const STAR_DIAMETER: (f32, f32) = (3.0, 180.0);
+/// Where a star's body fades out, as a share of its sprite radius
+/// (`fs_star`).
+const STAR_BODY: f32 = 0.4;
 
 /// Where the viewport looks from: a target, the camera's rotation (−Z
 /// ahead, +Y up) and its distance from the target, plus the fitted sphere
@@ -59,40 +71,165 @@ impl Camera {
 	/// radii count as 0; with no finite point the view frames the unit
 	/// sphere at the origin.
 	pub(super) fn fit(points: &[Point]) -> Self {
-		let finite = || points.iter().filter(|p| p.position.is_finite());
-		let mut min = DVec3::splat(f64::INFINITY);
-		let mut max = DVec3::splat(f64::NEG_INFINITY);
-		for p in finite() {
-			let q = p.position.as_dvec3();
-			min = min.min(q);
-			max = max.max(q);
-		}
-		let center = if min.x <= max.x {
-			(min + max) * 0.5
-		} else {
-			DVec3::ZERO
-		};
-		let reach = finite()
-			.map(|p| {
-				let r = if p.radius.is_finite() {
-					p.radius.max(0.0)
-				} else {
-					0.0
-				};
-				(p.position.as_dvec3() - center).length() + f64::from(r)
-			})
-			.fold(0.0, f64::max);
-		let floor = center.abs().max_element() * MIN_RELATIVE_RADIUS;
-		let radius = if reach > 0.0 {
-			reach.max(floor).min(MAX_RADIUS)
-		} else {
-			floor.max(1.0)
-		};
-		#[expect(clippy::cast_possible_truncation, reason = "radius within MAX_RADIUS")]
-		let radius = radius as f32;
+		let (center, reach) =
+			enclose(points.iter().map(|p| (p.position, p.radius))).unwrap_or((DVec3::ZERO, 0.0));
+		let radius = bounded_radius(center, reach);
 		let center = center.as_vec3();
-		let fit = radius * FIT_MARGIN / (FOV * 0.5).sin();
+		let fit = framing_distance(radius);
 		Self { target: center, rotation: Quat::IDENTITY, distance: fit, fit, center, radius }
+	}
+
+	/// This view turned on the points of `points` at `indices`, from far
+	/// enough that they fill the narrower axis: same rotation and depth
+	/// range, the distance within [`ZOOM_RANGE`] of the fit. A star counts
+	/// with its whole sprite, so a lone tiny star is framed with its glow
+	/// rather than zoomed past. Unknown indices and non-finite positions are
+	/// skipped; with none left the view is unchanged.
+	pub(super) fn framed(&self, points: &[Point], indices: &[usize]) -> Self {
+		let chosen = indices.iter().filter_map(|&i| points.get(i)).map(|p| {
+			let extent = match p.material {
+				Material::Solid => p.radius,
+				Material::Star { .. } => p.radius * STAR_SPRITE,
+			};
+			(p.position, extent)
+		});
+		let Some((center, reach)) = enclose(chosen) else {
+			return *self;
+		};
+		let distance = framing_distance(bounded_radius(center, reach))
+			.clamp(self.fit / ZOOM_RANGE.0, self.fit / ZOOM_RANGE.1);
+		Self { target: center.as_vec3(), distance, ..*self }
+	}
+
+	/// The view `t` of the way from this one to `to`: target, depth range
+	/// and bounds blend linearly, distance and fit geometrically (so zoom
+	/// feels even) and rotation along the shorter arc, kept exactly when
+	/// both share it. `t` at or below 0 (or NaN) is this view, at or above 1
+	/// `to`.
+	pub(super) fn interpolate(&self, to: Self, t: f32) -> Self {
+		if !(t > 0.0) {
+			return *self;
+		}
+		if t >= 1.0 {
+			return to;
+		}
+		let rotation = if self.rotation == to.rotation {
+			to.rotation
+		} else {
+			self.rotation.slerp(to.rotation, t).normalize()
+		};
+		let geometric = |a: f32, b: f32| a * (b / a).powf(t);
+		Self {
+			target: self.target.lerp(to.target, t),
+			rotation,
+			distance: geometric(self.distance, to.distance),
+			fit: geometric(self.fit, to.fit),
+			center: self.center.lerp(to.center, t),
+			radius: self.radius + (to.radius - self.radius) * t,
+		}
+	}
+
+	/// The point of `points` drawn under `at`, CSS px from the top left of a
+	/// viewport `size` CSS px, among those `ids` names (a missing or None
+	/// id is decoration). Solids are hit exactly, ray against sphere, and
+	/// hide everything behind them, named or not; a star is hit within its
+	/// drawn body and hides nothing; a point whose center lies within
+	/// [`PICK_RADIUS`] still counts, below anything under the pointer and
+	/// nearest center first. Among hits the nearest wins. Points cut by the
+	/// depth planes or behind the eye and fully transparent stars are not
+	/// drawn there, so are never picked.
+	pub(super) fn pick(
+		&self,
+		points: &[Point],
+		ids: &[Option<String>],
+		at: Vec2,
+		size: Vec2,
+	) -> Option<usize> {
+		let tan = tan_half_height(size)?;
+		if !(at.is_finite() && (0.0..=size.x).contains(&at.x) && (0.0..=size.y).contains(&at.y)) {
+			return None;
+		}
+		let ndc = Vec2::new(at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0);
+		let eye = self.eye();
+		let forward = self.rotation * Vec3::NEG_Z;
+		// One unit ahead per unit along it: a ray parameter is the eye depth it
+		// reaches.
+		let ray = self.rotation * Vec3::new(ndc.x * tan * aspect(size), ndc.y * tan, -1.0);
+		let reach = ray.length_squared();
+		// CSS px per world unit across the view at eye depth 1.
+		let scale = size.y / (2.0 * tan);
+		let (near, far) = self.planes();
+		let shown = |depth: f32| (near..=far).contains(&depth);
+		// The eye depth where the ray enters a solid's drawn front face.
+		let surface = |p: &Point| {
+			if p.material != Material::Solid {
+				return None;
+			}
+			let to_eye = eye - p.position;
+			let closest = -ray.dot(to_eye) / reach;
+			let miss = (to_eye + ray * closest).length_squared();
+			let r2 = p.radius * p.radius;
+			// The inside of a sphere is culled: a front cut by near shows nothing.
+			(miss <= r2)
+				.then(|| closest - ((r2 - miss) / reach).sqrt())
+				.filter(|&t| shown(t))
+		};
+		let front = points
+			.iter()
+			.filter_map(surface)
+			.fold(f32::INFINITY, f32::min);
+		// (only near the pointer, depth or px off, index): least wins.
+		let mut best: Option<(bool, f32, usize)> = None;
+		for (i, p) in points.iter().enumerate() {
+			if !ids.get(i).is_some_and(Option::is_some) {
+				continue;
+			}
+			let depth = (p.position - eye).dot(forward);
+			if !(depth > 0.0) {
+				continue;
+			}
+			let off = (p.position - eye - ray * depth).length() * scale / depth;
+			let hit = match p.material {
+				Material::Solid => surface(p).map(|t| (false, t, t)).or_else(|| {
+					let skin = depth - p.radius;
+					(off <= PICK_RADIUS && shown(skin)).then_some((true, off, skin))
+				}),
+				Material::Star { .. } if p.color.a() > 0 && shown(depth) => {
+					let sprite = (2.0 * STAR_SPRITE * p.radius * scale / depth)
+						.clamp(STAR_DIAMETER.0, STAR_DIAMETER.1);
+					let body = STAR_BODY * sprite * 0.5;
+					if off <= body {
+						Some((false, depth, depth))
+					} else {
+						(off <= PICK_RADIUS).then_some((true, off, depth))
+					}
+				},
+				Material::Star { .. } => None,
+			};
+			let Some((slop, rank, depth)) = hit else {
+				continue;
+			};
+			if depth <= front && best.is_none_or(|(s, r, _)| (slop, rank) < (s, r)) {
+				best = Some((slop, rank, i));
+			}
+		}
+		best.map(|(.., i)| i)
+	}
+
+	/// Where `position` goes when dragged `delta` CSS px in a viewport
+	/// `size` CSS px: across the view at its own eye depth, following the
+	/// pointer exactly. Unchanged for an unusable viewport, a non-finite
+	/// delta or a point not ahead of the eye.
+	pub(super) fn drag_point(&self, position: Vec3, delta: Vec2, size: Vec2) -> Vec3 {
+		let Some(tan) = tan_half_height(size) else {
+			return position;
+		};
+		let depth = (position - self.eye()).dot(self.rotation * Vec3::NEG_Z);
+		if !(delta.is_finite() && depth > 0.0) {
+			return position;
+		}
+		let per_px = 2.0 * depth * tan / size.y;
+		position + self.rotation * Vec3::new(delta.x, -delta.y, 0.0) * per_px
 	}
 
 	/// Follow the new geometry's depth range without moving the viewer.
@@ -108,12 +245,8 @@ impl Camera {
 	/// 1 px; the caller sets its own.
 	pub(super) fn view(&self, size: Vec2) -> ModelView {
 		let aspect = aspect(size);
-		let eye = self.eye();
-		let view = Mat4::from_quat(self.rotation.conjugate()) * Mat4::from_translation(-eye);
-		let forward = self.rotation * Vec3::NEG_Z;
-		let depth = (self.center - eye).dot(forward);
-		let near = (depth - self.radius).max(self.distance * NEAR_SHARE);
-		let far = (depth + self.radius).max(near * 2.0);
+		let view = Mat4::from_quat(self.rotation.conjugate()) * Mat4::from_translation(-self.eye());
+		let (near, far) = self.planes();
 		let clip = perspective(vertical_fov(FOV, aspect), aspect, near, far) * view;
 		ModelView { clip, view, base: Rgba::WHITE, point_size: 1.0 }
 	}
@@ -173,12 +306,69 @@ impl Camera {
 		self.target + self.rotation * Vec3::Z * self.distance
 	}
 
+	/// Eye depth of the near and far planes, around the fitted sphere.
+	fn planes(&self) -> (f32, f32) {
+		let depth = (self.center - self.eye()).dot(self.rotation * Vec3::NEG_Z);
+		let near = (depth - self.radius).max(self.distance * NEAR_SHARE);
+		(near, (depth + self.radius).max(near * 2.0))
+	}
+
 	/// World units per CSS px in the target's plane for a viewport `size`;
 	/// None when `size` is not a usable viewport.
 	fn per_px(&self, size: Vec2) -> Option<f32> {
-		let usable = size.is_finite() && size.x > 0.0 && size.y > 0.0;
-		usable.then(|| 2.0 * self.distance * (vertical_fov(FOV, aspect(size)) * 0.5).tan() / size.y)
+		tan_half_height(size).map(|tan| 2.0 * self.distance * tan / size.y)
 	}
+}
+
+/// Tangent of half the vertical field of view of a viewport `size`; None
+/// when `size` is not a usable viewport.
+fn tan_half_height(size: Vec2) -> Option<f32> {
+	let usable = size.is_finite() && size.x > 0.0 && size.y > 0.0;
+	usable.then(|| (vertical_fov(FOV, aspect(size)) * 0.5).tan())
+}
+
+/// The center of the box around the finite centers of `spheres` and how far
+/// from it they reach, radii included (non-finite or negative radii count as
+/// 0); None without a finite center.
+fn enclose(spheres: impl Iterator<Item = (Vec3, f32)> + Clone) -> Option<(DVec3, f64)> {
+	let finite = spheres.filter(|(c, _)| c.is_finite());
+	let mut min = DVec3::splat(f64::INFINITY);
+	let mut max = DVec3::splat(f64::NEG_INFINITY);
+	for (c, _) in finite.clone() {
+		let q = c.as_dvec3();
+		min = min.min(q);
+		max = max.max(q);
+	}
+	if min.x > max.x {
+		return None;
+	}
+	let center = (min + max) * 0.5;
+	let reach = finite
+		.map(|(c, r)| {
+			let r = if r.is_finite() { r.max(0.0) } else { 0.0 };
+			(c.as_dvec3() - center).length() + f64::from(r)
+		})
+		.fold(0.0, f64::max);
+	Some((center, reach))
+}
+
+/// A framed sphere's radius for points around `center` reaching `reach`:
+/// at least [`MIN_RELATIVE_RADIUS`] of the center's largest coordinate, at
+/// most [`MAX_RADIUS`], and 1 for points of no extent at the origin.
+#[expect(clippy::cast_possible_truncation, reason = "radius within MAX_RADIUS")]
+fn bounded_radius(center: DVec3, reach: f64) -> f32 {
+	let floor = center.abs().max_element() * MIN_RELATIVE_RADIUS;
+	let radius = if reach > 0.0 {
+		reach.max(floor).min(MAX_RADIUS)
+	} else {
+		floor.max(1.0)
+	};
+	radius as f32
+}
+
+/// How far from a sphere of `radius` it fills the narrower axis.
+fn framing_distance(radius: f32) -> f32 {
+	radius * FIT_MARGIN / (FOV * 0.5).sin()
 }
 
 /// Width over height of a viewport `size`, within [`ASPECT_RANGE`]; 1 when
@@ -206,6 +396,17 @@ mod tests {
 			radius,
 			material: Default::default(),
 		}
+	}
+
+	fn star(x: f32, y: f32, z: f32, radius: f32) -> Point {
+		Point {
+			material: Material::Star { glow: 1.0, core: 1.0, falloff: 4.0 },
+			..point(x, y, z, radius)
+		}
+	}
+
+	fn named(n: usize) -> Vec<Option<String>> {
+		(0..n).map(|i| Some(format!("p{i}"))).collect()
 	}
 
 	fn cloud() -> Vec<Point> {
@@ -381,5 +582,189 @@ mod tests {
 			let view = camera.view(size);
 			assert!(view.clip.is_finite(), "{size}");
 		}
+	}
+
+	#[test]
+	fn pick_hits_solids_exactly_and_never_through_decoration() {
+		let size = Vec2::new(800.0, 500.0);
+		let points = [
+			point(0.0, 0.0, 0.0, 1.0),
+			point(0.0, 0.0, 3.0, 1.0),
+			point(4.0, 0.0, 0.0, 1.0),
+			point(-4.0, 0.0, 0.0, 1e-3),
+		];
+		let all = named(4);
+		let mut ids = all.clone();
+		ids[1] = None;
+		let camera = Camera::fit(&points);
+		let view = camera.view(size);
+		let at = |p: Vec3| px(&view, p, size);
+		let pick = |ids: &[Option<String>], at: Vec2| camera.pick(&points, ids, at, size);
+		assert_eq!(pick(&ids, at(Vec3::ZERO)), None, "behind an anonymous solid");
+		assert_eq!(pick(&all, at(Vec3::ZERO)), Some(1), "the nearer named solid");
+		assert_eq!(pick(&ids, at(Vec3::new(4.9, 0.0, 0.0))), Some(2), "inside the silhouette");
+		assert_eq!(pick(&ids, at(Vec3::new(5.3, 0.0, 0.0))), None, "past the silhouette");
+		assert_eq!(pick(&ids[..2], at(Vec3::new(4.0, 0.0, 0.0))), None, "no id, no pick");
+		// A speck takes the minimum radius.
+		let speck = at(points[3].position);
+		assert_eq!(pick(&ids, speck + Vec2::new(4.0, 0.0)), Some(3));
+		assert_eq!(pick(&ids, speck + Vec2::new(0.0, -6.5)), None);
+	}
+
+	#[test]
+	fn pick_hits_stars_over_solids_and_hides_them_behind_solids() {
+		let size = Vec2::new(800.0, 500.0);
+		let mut points = [
+			point(0.0, 0.0, 0.0, 1.0),
+			star(0.0, 0.0, 2.0, 0.1),
+			star(0.0, 0.0, -2.0, 0.1),
+			star(3.0, 0.0, 0.0, 1e-3),
+			star(-3.0, 0.0, 0.0, 1e-3),
+		];
+		let mut ids = named(5);
+		let camera = Camera::fit(&points);
+		let view = camera.view(size);
+		// The view's axis runs through all three on the Z axis.
+		let middle = px(&view, Vec3::ZERO, size);
+		assert_eq!(camera.pick(&points, &ids, middle, size), Some(1), "star in front");
+		ids[1] = None;
+		assert_eq!(camera.pick(&points, &ids, middle, size), Some(0), "solid over the star behind");
+		ids[0] = None;
+		assert_eq!(camera.pick(&points, &ids, middle, size), None, "decoration still hides it");
+		let tiny = px(&view, points[3].position, size);
+		assert_eq!(camera.pick(&points, &ids, tiny + Vec2::new(-4.0, 0.0), size), Some(3));
+		assert_eq!(camera.pick(&points, &ids, tiny + Vec2::new(6.0, 0.0), size), None);
+		points[3].color = Rgba8::new(255, 255, 255, 0);
+		assert_eq!(camera.pick(&points, &ids, tiny, size), None, "invisible");
+	}
+
+	#[test]
+	fn pick_matches_a_star_body_as_drawn() {
+		let size = Vec2::new(800.0, 500.0);
+		let middle = size * 0.5;
+		let points = [star(0.0, 0.0, 0.0, 1.0)];
+		let ids = named(1);
+		let mut camera = Camera::fit(&points);
+		let hits = |camera: &Camera, off: f32| {
+			camera.pick(&points, &ids, middle + Vec2::new(off, 0.0), size) == Some(0)
+		};
+		// The sprite is at its widest: a 36 px body.
+		assert!(hits(&camera, 34.0) && !hits(&camera, 38.0));
+		// Ten times as far: a 26 px body, a little over the star's own radius.
+		camera.zoom(0.1, middle, size);
+		assert!(hits(&camera, 25.0) && !hits(&camera, 27.0));
+		// Fifty times: a 5.2 px body.
+		camera.zoom(1e-9, middle, size);
+		assert!(hits(&camera, 5.1) && !hits(&camera, 5.4));
+	}
+
+	#[test]
+	fn pick_skips_what_the_eye_is_inside_or_past_and_the_off_view() {
+		let size = Vec2::new(800.0, 500.0);
+		let middle = size * 0.5;
+		let ball = [point(0.0, 0.0, 0.0, 1.0)];
+		let mut camera = Camera::fit(&ball);
+		assert_eq!(camera.pick(&ball, &named(1), middle, size), Some(0));
+		for at in [Vec2::new(-1.0, 250.0), Vec2::new(400.0, 501.0), Vec2::new(f32::NAN, 9.0)] {
+			assert_eq!(camera.pick(&ball, &named(1), at, size), None, "{at}");
+		}
+		assert_eq!(camera.pick(&ball, &named(1), Vec2::ZERO, Vec2::ZERO), None);
+		camera.zoom(1e9, middle, size);
+		assert_eq!(camera.pick(&ball, &named(1), middle, size), None, "inside, culled");
+		let points = [star(0.0, 0.0, 1.0, 0.1), point(0.0, 0.0, -1.0, 0.1)];
+		let ids = [Some("star".to_owned()), None];
+		let mut camera = Camera::fit(&points);
+		assert_eq!(camera.pick(&points, &ids, middle, size), Some(0));
+		camera.zoom(1e9, middle, size);
+		assert_eq!(camera.pick(&points, &ids, middle, size), None, "behind the eye");
+	}
+
+	#[test]
+	fn a_dragged_point_follows_the_pointer_at_its_depth() {
+		let size = Vec2::new(800.0, 500.0);
+		let mut camera = Camera::fit(&cloud());
+		camera.orbit(Vec2::new(60.0, -35.0));
+		camera.pan(Vec2::new(40.0, 10.0), size);
+		let forward = camera.rotation * Vec3::NEG_Z;
+		let depth = |q: Vec3| (q - camera.eye()).dot(forward);
+		let view = camera.view(size);
+		let delta = Vec2::new(37.0, -12.0);
+		for p in cloud() {
+			let moved = camera.drag_point(p.position, delta, size);
+			let got = px(&view, moved, size) - px(&view, p.position, size);
+			assert!((got - delta).length() < 0.05, "{got}");
+			assert!((depth(moved) - depth(p.position)).abs() < 1e-5 * camera.distance);
+		}
+		let p = Vec3::ONE;
+		assert_eq!(camera.drag_point(p, Vec2::new(f32::NAN, 0.0), size), p);
+		assert_eq!(camera.drag_point(p, Vec2::ONE, Vec2::ZERO), p);
+		let behind = camera.eye() - forward;
+		assert_eq!(camera.drag_point(behind, Vec2::ONE, size), behind);
+	}
+
+	#[test]
+	fn framing_turns_on_the_selection_and_keeps_the_rest_of_the_view() {
+		let points = cloud();
+		let mut camera = Camera::fit(&points);
+		camera.orbit(Vec2::new(-120.0, 75.0));
+		let framed = camera.framed(&points, &[0, 2, 99]);
+		assert_eq!(framed.rotation, camera.rotation);
+		assert_eq!(
+			(framed.center, framed.radius, framed.fit),
+			(camera.center, camera.radius, camera.fit)
+		);
+		assert!(framed.distance < camera.distance);
+		for size in [Vec2::new(800.0, 500.0), Vec2::new(300.0, 900.0)] {
+			let view = framed.view(size);
+			for p in [points[0], points[2]] {
+				for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+					for side in [-1.0, 1.0] {
+						let q = p.position + framed.rotation * axis * side * p.radius;
+						let n = ndc(&view, q);
+						assert!(n.x.abs() <= 1.0 && n.y.abs() <= 1.0, "{q} at {n} in {size}");
+						assert!((0.0..=1.0).contains(&n.z), "{q} depth {n}");
+					}
+				}
+			}
+		}
+		assert_eq!(camera.framed(&points, &[]), camera);
+		assert_eq!(camera.framed(&points, &[7]), camera);
+	}
+
+	#[test]
+	fn framing_a_tiny_star_keeps_it_drawn_and_pickable() {
+		let size = Vec2::new(800.0, 500.0);
+		let points = [star(5.0, 5.0, 5.0, 1e-4), point(-50.0, 0.0, 0.0, 10.0)];
+		let mut camera = Camera::fit(&points);
+		camera.orbit(Vec2::new(30.0, 20.0));
+		let framed = camera.framed(&points, &[0]);
+		assert!(framed.distance >= framed.fit / ZOOM_RANGE.0 * (1.0 - 1e-6));
+		let n = ndc(&framed.view(size), points[0].position);
+		assert!(n.x.abs() < 1e-3 && n.y.abs() < 1e-3 && (0.0..=1.0).contains(&n.z), "{n}");
+		assert_eq!(framed.pick(&points, &named(2), size * 0.5, size), Some(0));
+	}
+
+	#[test]
+	fn interpolation_runs_from_one_view_to_the_other() {
+		let points = cloud();
+		let home = Camera::fit(&points);
+		let focus = home.framed(&points, &[1]);
+		for (t, end) in [(0.0, home), (f32::NAN, home), (1.0, focus), (3.0, focus)] {
+			assert_eq!(home.interpolate(focus, t), end, "{t}");
+		}
+		let mid = home.interpolate(focus, 0.5);
+		assert_eq!(mid.rotation, home.rotation);
+		assert!(
+			(mid.distance - (home.distance * focus.distance).sqrt()).abs() < 1e-4 * home.distance
+		);
+		assert!(mid.target.distance((home.target + focus.target) * 0.5) < 1e-5);
+		// A turned destination: halfway along the arc, still a pure rotation.
+		let mut turned = focus;
+		turned.orbit(Vec2::new(200.0, -90.0));
+		let mid = home.interpolate(turned, 0.5);
+		let whole = home.rotation.angle_between(turned.rotation);
+		assert!((home.rotation.angle_between(mid.rotation) - whole * 0.5).abs() < 1e-3);
+		assert!((mid.rotation.angle_between(turned.rotation) - whole * 0.5).abs() < 1e-3);
+		assert!((mid.rotation.length() - 1.0).abs() < 1e-6);
 	}
 }

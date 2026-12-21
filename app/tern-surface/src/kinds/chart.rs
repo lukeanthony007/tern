@@ -83,7 +83,25 @@ fn clear_el(ui: &mut Document, el: NodeId) {
 pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	let el = m.el;
 	if pass.first {
-		// A scatter's dot with an `id` selects it; nothing else carries one.
+		use stencil_model::spatial::Interaction;
+		let id = node.id().to_owned();
+		cx.on_action::<Interaction>(el, move |st, _, action| {
+			let (act, value) = match action {
+				Interaction::Hover(item) => ("spatial.hover", json!({ "item":item })),
+				Interaction::Select(item, selected) => {
+					("spatial.select", json!({ "item":item,"selected":selected }))
+				},
+				Interaction::Focus(item, selected) => {
+					("spatial.focus", json!({ "item":item,"selected":selected }))
+				},
+				Interaction::Move(item, pos) => {
+					("spatial.move", json!({ "item":item,"x":pos.x,"y":pos.y,"z":pos.z }))
+				},
+			};
+			st.event(json!({"ev":"action","id":id,"act":act,"value":value.to_string()}));
+			true
+		});
+		// Scatter dots use ordinary DOM hit targets.
 		let id = node.id().to_owned();
 		cx.on(el, EventKind::Click, move |st: &mut State, ui, e: &mut Event| {
 			let item = ui
@@ -285,7 +303,7 @@ fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>) {
 	ui.style(stage)
 		.set(Property::Height, height)
 		.set(Property::Width, Length::Percent(100.0));
-	if !scene(p).is_some_and(|(points, lines)| Viewport::show(ui, stage, &points, &lines)) {
+	if !scene(p).is_some_and(|scene| Viewport::show(ui, stage, scene)) {
 		ui.remove(stage);
 		*drawn = Drawn::None;
 		let error = child(ui, el, Tag::Div, "spatial-error");
@@ -323,9 +341,7 @@ fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
 
 /// Bound both the input and its expanded mesh before allocating. Reject the
 /// entire update rather than shifting indices when a point is malformed.
-fn scene(
-	p: Props<'_>,
-) -> Option<(Vec<stencil_model::spatial::Point>, Vec<stencil_model::spatial::Segment>)> {
+fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	use stencil_math::Vec3;
 	use stencil_model::spatial::{Point, Segment};
 	use stencil_ui::color::Rgba8;
@@ -343,8 +359,15 @@ fn scene(
 		Some(value) => spatial_material(value)?,
 	};
 	let mut vertices = Vec::with_capacity(points.len());
+	let mut ids = Vec::new();
 	for entry in points {
 		let point = Props(entry.as_object()?);
+		if let Some(id) = point.get("id") {
+			if ids.is_empty() {
+				ids.resize(points.len(), None);
+			}
+			ids[vertices.len()] = Some(id.as_str()?.to_owned());
+		}
 		let position =
 			Vec3::new(point.num("x")? as f32, point.num("y")? as f32, point.num("z")? as f32);
 		let color = Rgba8::parse_hex(point.str("color")?)?;
@@ -367,7 +390,7 @@ fn scene(
 		let color = Rgba8::parse_hex(line.str("color")?)?;
 		segments.push(Segment { ends, color });
 	}
-	Some((vertices, segments))
+	Some(stencil_model::spatial::Scene { points: vertices, segments, ids })
 }
 
 /// What a line or area chart is built for: another shape rebuilds it.
@@ -2156,12 +2179,12 @@ mod tests {
 		data["points"][1]["material"] = json!({"kind":"solid"});
 		data["points"][2]["material"] = json!({"kind":"star","core":0});
 		let parse = |data: &Value| scene(Props(data.as_object().unwrap()));
-		let (points, _) = parse(&data).unwrap();
+		let points = parse(&data).unwrap().points;
 		assert_eq!(points[0].material, Material::Star { glow: 3.0, core: 1.0, falloff: 5.0 });
 		assert_eq!(points[1].material, Material::Solid);
 		assert_eq!(points[2].material, Material::Star { glow: 1.0, core: 0.0, falloff: 5.0 });
 		data["material"] = Value::Null;
-		assert_eq!(parse(&data).unwrap().0[0].material, Material::Solid);
+		assert_eq!(parse(&data).unwrap().points[0].material, Material::Solid);
 		for bad in [
 			json!({"kind":"star","glow":-1}),
 			json!({"kind":"star","core":"1"}),

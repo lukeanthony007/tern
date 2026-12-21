@@ -4,9 +4,14 @@
 
 mod camera;
 mod geometry;
+mod input;
 
-use std::sync::Arc;
+use std::{
+	collections::{BTreeSet, HashMap},
+	sync::Arc,
+};
 
+pub use input::Interaction;
 use stencil_color::Rgba8;
 use stencil_gfx::Radii;
 use stencil_math::{Vec2, Vec3};
@@ -72,22 +77,48 @@ pub struct Segment {
 	pub color: Rgba8,
 }
 
+/// Owned scene data. Only named markers are interactive. Empty `ids` means
+/// a decorative scene; otherwise one optional unique name per point.
+#[derive(Default)]
+pub struct Scene {
+	/// World-space markers.
+	pub points:   Vec<Point>,
+	/// Connections indexed into `points`.
+	pub segments: Vec<Segment>,
+	/// Stable keys retained across changes of order.
+	pub ids:      Vec<Option<String>>,
+}
+
 /// A scene mounted on one element. Its camera, drag and GPU resources have the
 /// lifetime of that element, not of the document that published its data.
 pub struct Viewport {
-	model:  Arc<Model>,
-	node:   Arc<ModelNode>,
-	look:   Arc<ModelState>,
-	home:   Camera,
-	camera: Camera,
-	moved:  bool,
-	drag:   Option<(PointerButton, Vec2)>,
+	model:     Arc<Model>,
+	node:      Arc<ModelNode>,
+	look:      Arc<ModelState>,
+	home:      Camera,
+	camera:    Camera,
+	moved:     bool,
+	scene:     Scene,
+	drag:      Option<input::Drag>,
+	flight:    Option<input::Flight>,
+	history:   Vec<(Camera, bool)>,
+	hover:     Option<usize>,
+	selected:  BTreeSet<usize>,
+	displaced: BTreeSet<usize>,
+	painted:   BTreeSet<usize>,
+	dirty:     bool,
 }
 
 impl Painted for Viewport {
 	fn paint(&mut self, cx: &mut PaintCx<'_>) {
 		let rect = cx.content.raw();
 		if rect.w > 0.0 && rect.h > 0.0 {
+			if self.step(cx.now, cx.doc.reduced_motion) {
+				cx.request_frame();
+			}
+			if self.dirty {
+				self.highlight();
+			}
 			let view = self.camera.view(Vec2::new(rect.w, rect.h));
 			self
 				.node
@@ -100,7 +131,19 @@ impl Viewport {
 	/// Mount on an empty element, or replace the geometry in place. An untouched
 	/// camera fits the new bounds; after navigation, reset fits the latest data.
 	/// Invalid geometry leaves the element alone.
-	pub fn show(doc: &mut Document, el: NodeId, points: &[Point], segments: &[Segment]) -> bool {
+	pub fn show(doc: &mut Document, el: NodeId, scene: Scene) -> bool {
+		let Scene { points, segments, ids } = &scene;
+		let mut named = HashMap::new();
+		if !ids.is_empty() && ids.len() != points.len() {
+			return false;
+		}
+		for (i, id) in ids.iter().enumerate() {
+			if let Some(id) = id
+				&& (id.trim().is_empty() || id.len() > 128 || named.insert(id.as_str(), i).is_some())
+			{
+				return false;
+			}
+		}
 		if points.is_empty()
 			|| points.iter().any(|p| {
 				!p.position.is_finite()
@@ -116,9 +159,29 @@ impl Viewport {
 		}
 		let home = Camera::fit(points);
 		let model = geometry::build(points, segments);
-		if doc.painted::<Self>(el).is_some() {
+		let retained = doc.painted::<Self>(el).map(|old| {
+			let selected = old
+				.selected
+				.iter()
+				.filter_map(|&i| named.get(old.scene.ids[i].as_deref()?).copied())
+				.collect();
+			let hover = old
+				.hover
+				.and_then(|i| named.get(old.scene.ids[i].as_deref()?).copied());
+			(selected, hover)
+		});
+		if let Some((selected, hover)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
+				v.scene = scene;
 				v.model = model;
+				v.look = Arc::default();
+				v.drag = None;
+				v.flight = None;
+				v.hover = hover;
+				v.selected = selected;
+				v.displaced.clear();
+				v.painted.clear();
+				v.dirty = hover.is_some() || !v.selected.is_empty();
 				v.home = home;
 				if v.moved {
 					v.camera.update_bounds(home);
@@ -136,12 +199,21 @@ impl Viewport {
 			home,
 			moved: false,
 			drag: None,
+			scene,
+			hover: None,
+			selected: BTreeSet::new(),
+			displaced: BTreeSet::new(),
+			painted: BTreeSet::new(),
+			dirty: false,
+			flight: None,
+			history: Vec::new(),
 		});
 		doc.set_attr(el, "tabindex", "0");
 		use EventKind as E;
 		for kind in [
 			E::PointerDown,
 			E::PointerMove,
+			E::PointerLeave,
 			E::PointerUp,
 			E::LostPointerCapture,
 			E::PointerCancel,
@@ -159,88 +231,6 @@ impl Viewport {
 	fn reset(&mut self) {
 		self.camera = self.home;
 		self.moved = false;
-	}
-
-	fn input(doc: &mut Document, ev: &mut Event) {
-		use EventKind as E;
-		let el = ev.current;
-		let at = Vec2::new(ev.x, ev.y);
-		let drag = doc.painted::<Self>(el).and_then(|v| v.drag);
-		let mut delta = Vec2::ZERO;
-		let mut zoom = 1.0;
-		let mut orbit = false;
-		let mut reset = false;
-		match ev.kind {
-			E::PointerDown
-				if matches!(ev.button, PointerButton::Primary | PointerButton::Secondary) =>
-			{
-				doc.focus(el);
-				doc.set_pointer_capture(el);
-				doc.update_painted::<Self, _>(el, |v| v.drag = Some((ev.button, at)));
-			},
-			E::PointerMove => {
-				let Some((button, start)) = drag else { return };
-				delta = at - start;
-				orbit = button == PointerButton::Secondary || ev.mods.shift;
-			},
-			E::PointerCancel | E::LostPointerCapture | E::PointerUp if drag.is_some() => {
-				doc.update_painted::<Self, _>(el, |v| v.drag = None);
-			},
-			E::Wheel if !ev.mods.primary && ev.delta.y != 0.0 => zoom = (-ev.delta.y * 0.002).exp(),
-			// A phaseless Ctrl+wheel belongs to the host's block zoom.
-			E::Magnify if ev.phase != ScrollPhase::None => zoom = ev.scale,
-			E::DblClick if ev.button == PointerButton::Primary => reset = true,
-			E::SmartMagnify => reset = true,
-			E::KeyDown if !ev.mods.primary && !ev.mods.secondary && !ev.mods.alt => {
-				let Some(press) = ev.key_press() else { return };
-				orbit = ev.mods.shift;
-				match press.latin_key() {
-					Key::Char('0') | Key::Home => reset = true,
-					Key::Left | Key::Char('a') => delta.x = 32.0,
-					Key::Right | Key::Char('d') => delta.x = -32.0,
-					Key::Up | Key::Char('w') => delta.y = 32.0,
-					Key::Down | Key::Char('s') => delta.y = -32.0,
-					Key::Char('=' | '+') => zoom = 1.2,
-					Key::Char('-') => zoom = 1.0 / 1.2,
-					_ => return,
-				}
-			},
-			_ => return,
-		}
-		ev.prevent();
-		ev.stop();
-		if !reset && delta == Vec2::ZERO && zoom == 1.0 {
-			return;
-		}
-		let rect = doc.rect(el).raw();
-		if rect.w <= 0.0 || rect.h <= 0.0 {
-			return;
-		}
-		let size = Vec2::new(rect.w, rect.h);
-		doc.update_painted::<Self, _>(el, |v| {
-			if reset {
-				v.reset();
-				return;
-			}
-			if ev.kind == E::PointerMove
-				&& let Some((_, last)) = &mut v.drag
-			{
-				*last = at;
-			}
-			v.moved = true;
-			if zoom != 1.0 {
-				let anchor = if ev.kind == E::KeyDown {
-					size * 0.5
-				} else {
-					at - Vec2::new(rect.x, rect.y)
-				};
-				v.camera.zoom(zoom.clamp(0.1, 10.0), anchor, size);
-			} else if orbit {
-				v.camera.orbit(delta);
-			} else {
-				v.camera.pan(delta, size);
-			}
-		});
 	}
 }
 
@@ -265,7 +255,7 @@ mod tests {
 			color:    Rgba8::new(240, 120, 80, 255),
 			material: Material::Solid,
 		};
-		assert!(Viewport::show(&mut doc, el, &[point], &[]));
+		assert!(Viewport::show(&mut doc, el, Scene { points: vec![point], ..Default::default() }));
 		doc.update(0.0);
 		let camera = |doc: &Document| doc.painted::<Viewport>(el).unwrap().camera;
 		let home = camera(&doc);
@@ -288,15 +278,16 @@ mod tests {
 		let moved = camera(&doc);
 		doc.style(el).set(Property::Width, 220.0);
 		doc.update(20.0);
-		assert!(Viewport::show(&mut doc, el, &[point], &[]));
+		assert!(Viewport::show(&mut doc, el, Scene { points: vec![point], ..Default::default() }));
 		assert_eq!(camera(&doc), moved);
-		assert!(!Viewport::show(&mut doc, el, &[point], &[Segment {
-			ends:  [0, 1],
-			color: point.color,
-		}]));
+		assert!(!Viewport::show(&mut doc, el, Scene {
+			points: vec![point],
+			segments: vec![Segment { ends: [0, 1], color: point.color }],
+			..Default::default()
+		}));
 		assert_eq!(camera(&doc), moved);
 		let next = [point, Point { position: Vec3::X * 4.0, ..point }];
-		assert!(Viewport::show(&mut doc, el, &next, &[]));
+		assert!(Viewport::show(&mut doc, el, Scene { points: next.to_vec(), ..Default::default() }));
 		doc.handle_input(InputEvent::KeyDown {
 			key: Key::Home,
 			mods,
