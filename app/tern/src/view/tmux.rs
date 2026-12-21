@@ -265,6 +265,7 @@ pub(super) fn sync(
 		return;
 	}
 	let caption = pane.label();
+	let scale = pane.content_scale();
 	let tmux = pane.tmux.as_mut().expect("tmux client");
 	layer.overlays.retain(|o| {
 		let keep = tmux.overlay(o.id).is_some();
@@ -289,16 +290,17 @@ pub(super) fn sync(
 			continue;
 		};
 		let me = PaneCx {
-			id:       overlay.id,
-			dir:      pane.dir.path.clone(),
-			focused:  focused && active,
-			caption:  tern_surface::Caption { title: &caption, ..Default::default() },
-			place:    None,
+			id: overlay.id,
+			scale,
+			dir: pane.dir.path.clone(),
+			focused: focused && active,
+			caption: tern_surface::Caption { title: &caption, ..Default::default() },
+			place: None,
 			run_code: false,
-			attach:   false,
-			profile:  "",
-			pull:     None,
-			git:      None,
+			attach: false,
+			profile: "",
+			pull: None,
+			git: None,
 			checkout: false,
 		};
 		overlay.grid.with_grid(ui, |grid, ui| {
@@ -346,6 +348,7 @@ pub(super) fn fit(
 		return;
 	}
 	let caption = pane.label();
+	let scale = pane.content_scale();
 	let Pane { term: host_term, tmux, .. } = pane;
 	let Some(tmux) = tmux.as_mut() else {
 		return;
@@ -418,16 +421,17 @@ pub(super) fn fit(
 			ui.remove_class(overlay.root, "off");
 		}
 		let me = PaneCx {
-			id:       overlay.id,
-			dir:      pane.dir.path.clone(),
-			focused:  focused && spot.active,
-			caption:  tern_surface::Caption { title: &caption, ..Default::default() },
-			place:    None,
+			id: overlay.id,
+			scale,
+			dir: pane.dir.path.clone(),
+			focused: focused && spot.active,
+			caption: tern_surface::Caption { title: &caption, ..Default::default() },
+			place: None,
 			run_code: false,
-			attach:   false,
-			profile:  "",
-			pull:     None,
-			git:      None,
+			attach: false,
+			profile: "",
+			pull: None,
+			git: None,
 			checkout: false,
 		};
 		overlay.grid.with_grid(ui, |grid, ui| {
@@ -453,6 +457,7 @@ pub(super) fn tick(
 		return false;
 	}
 	let caption = pane.label();
+	let scale = pane.content_scale();
 	let Some(tmux) = pane.tmux.as_mut() else {
 		return false;
 	};
@@ -463,16 +468,17 @@ pub(super) fn tick(
 			continue;
 		};
 		let me = PaneCx {
-			id:       overlay.id,
-			dir:      pane.dir.path.clone(),
-			focused:  focused && active,
-			caption:  tern_surface::Caption { title: &caption, ..Default::default() },
-			place:    None,
+			id: overlay.id,
+			scale,
+			dir: pane.dir.path.clone(),
+			focused: focused && active,
+			caption: tern_surface::Caption { title: &caption, ..Default::default() },
+			place: None,
 			run_code: false,
-			attach:   false,
-			profile:  "",
-			pull:     None,
-			git:      None,
+			attach: false,
+			profile: "",
+			pull: None,
+			git: None,
 			checkout: false,
 		};
 		frames |= overlay

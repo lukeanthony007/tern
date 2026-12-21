@@ -1201,7 +1201,9 @@ pub fn sync(app: &mut Tern) {
 	});
 	for (id, &web) in stage.registered_entries::<Browser>() {
 		let want = !overlay && !away && focus == Some(id) && ui.focused() != Some(web.field());
-		let tabs = session.pane(id).and_then(Pane::tabs);
+		let pane = session.pane(id);
+		let tabs = pane.and_then(Pane::tabs);
+		let zoom = zoom * pane.map_or(1.0, Pane::content_scale);
 		web.with(ui, |ui, view| {
 			view.allow_transfers(peers && !automation.drives(id));
 			let shown = view.page();

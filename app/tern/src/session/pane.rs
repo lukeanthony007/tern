@@ -157,6 +157,9 @@ impl Body {
 pub struct Pane {
 	/// Stable id (the view's grid key).
 	pub id:                   u64,
+	/// Local content magnification in percent. Follows this block across tabs,
+	/// not its split slot.
+	pub(super) content_zoom:  u16,
 	/// The program, `None` before it starts, after it exits or when it
 	/// could not start.
 	pub term:                 Option<Terminal>,
@@ -534,7 +537,35 @@ impl WakeQueue {
 	}
 }
 
+impl Session {
+	/// Change one block's content size without saving window-wide font
+	/// preferences.
+	pub(crate) fn set_content_zoom(&mut self, id: u64, percent: u16) -> bool {
+		let Some(pane) = self.pane_mut(id) else {
+			return false;
+		};
+		let percent = percent.clamp(50, 200);
+		if pane.content_zoom == percent {
+			return false;
+		}
+		pane.content_zoom = percent;
+		self.touch();
+		true
+	}
+}
+
 impl Pane {
+	/// Content magnification in whole percentage points.
+	pub(crate) const fn content_percent(&self) -> u16 {
+		self.content_zoom
+	}
+
+	/// A multiplier on this block's grid, text and native surfaces, excluding
+	/// its header.
+	pub(crate) fn content_scale(&self) -> f32 {
+		f32::from(self.content_zoom) / 100.0
+	}
+
 	/// The chat identity associated with this pane's hibernated or live program.
 	pub(crate) fn wake_target(&self) -> Option<shell_events::SessionHandle> {
 		self.reported_chat().or_else(|| {
@@ -1097,6 +1128,7 @@ impl Pane {
 	pub(super) fn new(id: u64, cwd: PathBuf, command: Option<String>) -> Self {
 		Self {
 			id,
+			content_zoom: 100,
 			agent: AgentTurn {
 				command,
 				pending: false,

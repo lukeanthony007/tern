@@ -531,6 +531,10 @@ fn present_text(
 	});
 	set_status(app, pane_id, Load::Ready, note);
 	let files_settings = app.session.settings.files.clone();
+	let scale = app
+		.session
+		.pane(pane_id)
+		.map_or(1.0, crate::session::Pane::content_scale);
 	{
 		let Tern { ui, stage, .. } = app;
 		let Some(view) = stage.registered_mut::<crate::view::explorer::ExplorerView>(pane_id) else {
@@ -541,7 +545,7 @@ fn present_text(
 		let doc_ref = pv.doc.borrow();
 		if let (Some(handle), Some(doc)) = (pv.view, doc_ref.as_ref()) {
 			handle.with_view(ui, |ui, fv| {
-				file::sync_preview(ui, fv, doc, &files_settings);
+				file::sync_preview(ui, fv, doc, &files_settings, scale);
 				match parsed {
 					Some(parsed) => fv.show_parsed(ui, doc, parsed),
 					None => fv.show(ui, Some(doc)),

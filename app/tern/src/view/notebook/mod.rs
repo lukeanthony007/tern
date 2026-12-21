@@ -1176,9 +1176,13 @@ fn autosave(app: &mut Tern, id: u64) {
 
 /// Brings block `id`'s view up to date.
 fn sync_view(app: &mut Tern, id: u64) {
-	let Some(block) = app.session.pane(id).and_then(Pane::notebook).cloned() else {
+	let Some(pane) = app.session.pane(id) else {
 		return;
 	};
+	let Some(block) = pane.notebook().cloned() else {
+		return;
+	};
+	let scale = pane.content_scale();
 	let settings = app.session.settings.notebook.clone();
 	let base = app.session.settings.font_size;
 	let images = app.notebooks.images.clone();
@@ -1194,7 +1198,8 @@ fn sync_view(app: &mut Tern, id: u64) {
 	let Some(view) = stage.registered_mut::<crate::view::notebook::NotebookView>(id) else {
 		return;
 	};
-	let font = view.text_size(base);
+	let font =
+		((f32::from(view.text_size(base)) * scale).round() as u16).clamp(FONT_RANGE.0, FONT_RANGE.1);
 	let dir = block.path.parent().map_or_default(Path::to_path_buf);
 	let bar_dir = block
 		.path

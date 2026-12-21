@@ -54,6 +54,17 @@ pub(super) fn right(app: &Tern) -> bool {
 	plan(app).and_then(tabs) == Some(Edge::Right)
 }
 
+/// Whether a pointer is dragging a rail's or a sidebar's edge.
+pub(super) fn resizing(app: &Tern) -> bool {
+	rail::active(&app.ui)
+}
+
+/// Moves a dragged rail's edge to where its pointer last asked, once per
+/// frame.
+pub(super) fn tick(app: &mut Tern) {
+	rail::tick(&mut app.ui);
+}
+
 /// Geometry is in the frame's logical px. Reference live CSS lengths, not
 /// measurements from the previous frame: resizing, zoom, sidebar reveal and
 /// widget visibility need no second layout or regenerated sheet.
@@ -334,14 +345,85 @@ mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
 
-	#[test]
-	fn desktop_gives_folded_space_back_to_the_same_tab() {
-		let mut spec = serde_json::json!([{"kind":"desktop","frame":{
+	fn desktop_spec() -> serde_json::Value {
+		serde_json::json!([{"kind":"desktop","frame":{
 			"top":6,"thickness":32,"gap":12,"bar_inset":4,"icon":16,"controls":28,
 			"shade":20,"block_shade":26,"end":["inbox","search","settings","sidebarRight"],
 			"left":{"width":201,"window":true,"visible":true,"active":"tabs","views":["tabs","sessions"]},
 			"right":{"width":215,"window":false,"visible":true,"active":"agents","views":["agents","inbox"]}
-		}}]);
+		}}])
+	}
+
+	#[test]
+	fn wheel_notches_zoom_the_block_under_the_pointer_without_focusing_it() {
+		use stencil_ui::{InputEvent, ScrollPhase};
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(desktop_spec()).unwrap(),
+			pinch_zoom: false,
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1440.0, 740.0, 1.0);
+		let left = app.session.focus_id().unwrap();
+		app.session.split(crate::layout::Axis::Row);
+		let right = app.session.focus_id().unwrap();
+		app.render();
+		app.ui.update(1000.0);
+		let root = app.stage.pane_root(left).unwrap();
+		let at = app.ui.rect(root).raw().center();
+		for (scale, expected) in [(1.5, 110), (0.667, 100)] {
+			app.ui.handle_input(InputEvent::Magnify {
+				x: at.x,
+				y: at.y,
+				scale,
+				phase: ScrollPhase::None,
+			});
+			app.drain_deferred();
+			assert_eq!(app.session.pane(left).unwrap().content_percent(), expected);
+			assert_eq!(app.session.pane(right).unwrap().content_percent(), 100);
+			assert_eq!(app.session.focus_id(), Some(right));
+		}
+	}
+
+	#[test]
+	fn zoomed_desktop_headers_and_panel_follow_both_rails_to_their_limit() {
+		let mut spec = desktop_spec();
+		spec[0]["frame"]["left"]["width"] = 480.into();
+		spec[0]["frame"]["right"]["width"] = 280.into();
+		let settings = Settings {
+			layout: Layout::Tiles,
+			ui_font_size: Some(17),
+			surfaces: crate::settings::surfaces::read(spec).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1250.0, 740.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		let gap = 6.0 * super::super::zoom::factor(&app);
+		for (i, selector) in [".ws-left", ".ws-right"].into_iter().enumerate() {
+			let side = app.ui.query_all(selector).unwrap()[0];
+			let header = app.ui.query_all(&format!("{selector} .ws-header")).unwrap()[0];
+			let side = app.ui.rect(side).raw();
+			let header = app.ui.rect(header).raw();
+			assert_eq!((header.x, header.w), (side.x, side.w));
+			let space = if i == 0 {
+				panel.x
+			} else {
+				1250.0 - panel.x - panel.w
+			};
+			assert!((side.w + gap - space).abs() < 1.5);
+			if i == 0 {
+				assert!((side.w - 400.0).abs() < 1.0);
+			}
+		}
+	}
+
+	#[test]
+	fn desktop_gives_folded_space_back_to_the_same_tab() {
+		let mut spec = desktop_spec();
 		let surfaces = crate::settings::surfaces::read(spec.clone())
 			.unwrap()
 			.unwrap();
@@ -374,6 +456,76 @@ mod tests {
 		assert_eq!(saved[0]["frame"]["saved"][1]["width"], 215);
 		spec[0]["frame"]["right"]["views"][1] = serde_json::json!("tabs");
 		assert!(crate::settings::surfaces::read(spec).unwrap().is_none());
+	}
+
+	#[test]
+	fn a_rail_drag_writes_one_width_a_frame_and_its_release_lands_unticked() {
+		use stencil_ui::{InputEvent, Modifiers, Pointer, PointerButton};
+
+		let surfaces = crate::settings::surfaces::read(serde_json::json!([
+			{"kind":"rail","edge":"left","width":200,"children":[{"kind":"sessions"},{"kind":"projects"}]}
+		]))
+		.unwrap()
+		.expect("valid component tree");
+		let settings =
+			Settings { layout: Layout::Tiles, surfaces: Some(surfaces), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let grip = app.ui.query_all(".su-grip").unwrap()[0];
+		let width = |app: &mut Tern| app.ui.rect(app.regions.panel).raw().x;
+		assert_eq!(width(&mut app), 200.0);
+		let (pointer, mods, button) = (Pointer::MOUSE, Modifiers::default(), PointerButton::Primary);
+		let press = |app: &mut Tern| {
+			let at = app.ui.rect(grip).raw().center();
+			app.ui.handle_input(InputEvent::PointerDown {
+				x: at.x,
+				y: at.y,
+				button,
+				clicks: 1,
+				pointer,
+				mods,
+			});
+			at
+		};
+		let drag = |app: &mut Tern, x: f32, y: f32| {
+			app.ui
+				.handle_input(InputEvent::PointerMove { x, y, pointer, mods });
+		};
+
+		// A burst between frames writes nothing until the frame takes its last.
+		let at = press(&mut app);
+		assert!(resizing(&app));
+		for dx in [10.0, 40.0, 90.0] {
+			drag(&mut app, at.x + dx, at.y);
+		}
+		app.ui.update(1016.0);
+		assert_eq!(width(&mut app), 200.0, "moves lay nothing out before the frame");
+		tick(&mut app);
+		app.ui.update(1032.0);
+		assert_eq!(width(&mut app), 290.0);
+		// Past the floor, the clamped width stands; the release lands unticked.
+		drag(&mut app, at.x - 400.0, at.y);
+		app.ui
+			.handle_input(InputEvent::PointerUp { x: at.x + 30.0, y: at.y, button, pointer, mods });
+		assert!(!resizing(&app));
+		app.ui.update(1048.0);
+		assert_eq!(width(&mut app), 230.0);
+
+		// A cancel puts the width back and leaves nothing for a later frame.
+		let at = press(&mut app);
+		drag(&mut app, at.x + 50.0, at.y);
+		tick(&mut app);
+		app.ui.update(1056.0);
+		assert_eq!(width(&mut app), 280.0);
+		drag(&mut app, at.x + 80.0, at.y);
+		app.ui
+			.handle_input(InputEvent::PointerCancel { id: pointer.id });
+		tick(&mut app);
+		app.ui.update(1064.0);
+		assert!(!resizing(&app));
+		assert_eq!(width(&mut app), 230.0);
 	}
 
 	#[test]

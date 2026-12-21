@@ -15,12 +15,20 @@ pub(in crate::view) fn text_prefs(files: &FileSettings) -> stencil_editor::Prefs
 	}
 }
 
-/// Keeps a mounted Files or Quick Look preview in step with editor preferences.
+/// The editor font `px` at a pane's content scale (`Pane::content_scale`):
+/// the code and hex text size themselves, never under the pane's CSS zoom.
+fn scaled_font(px: u16, scale: f32) -> u16 {
+	(f32::from(px) * scale).round().max(1.0) as u16
+}
+
+/// Keeps a mounted Files or Quick Look preview in step with editor preferences,
+/// its code and hex text at `scale` (the hosting pane's content scale).
 pub(in crate::view) fn sync_preview(
 	ui: &mut stencil_ui::Document,
 	view: &mut FileView,
 	doc: &Document,
 	files: &FileSettings,
+	scale: f32,
 ) {
 	let meta = &doc.meta;
 	let prose = matches!(meta.kind, Kind::Markdown | Kind::Markup)
@@ -34,6 +42,7 @@ pub(in crate::view) fn sync_preview(
 		} else {
 			files.wrap_code
 		},
+		font: scaled_font(files.font_size, scale),
 		..text_prefs(files)
 	};
 	view.set_prefs(ui, Some(doc), prefs);
@@ -97,7 +106,11 @@ impl Reaction for FilePane {
 		let phone_on = crate::view::phone::on(app);
 		let Tern { ui, files, session, crumbs, plugins, .. } = app;
 		let now = ui.now;
-		let Some(block) = session.pane(id).and_then(Pane::file) else {
+		let Some(pane) = session.pane(id) else {
+			return;
+		};
+		let scale = pane.content_scale();
+		let Some(block) = pane.file() else {
 			return;
 		};
 		let Some(doc) = files.doc_of_block(id) else {
@@ -158,6 +171,7 @@ impl Reaction for FilePane {
 			cursor: settings.cursor.style(settings.cursor.editors),
 			ime: settings.editor_ime,
 			vim_mode: settings.files.vim_mode,
+			font: scaled_font(settings.files.font_size, scale),
 			..text_prefs(&settings.files)
 		};
 		let table = if block.kind == Kind::Data {

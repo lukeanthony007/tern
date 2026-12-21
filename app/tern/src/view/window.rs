@@ -1812,6 +1812,8 @@ impl Doc for Tern {
 		palette::tick(self);
 		super::phone::follow(self);
 		super::sidebar::sync_width(self);
+		// A dragged rail's edge moves once a frame, before the stage reads it.
+		super::surfaces::tick(self);
 		super::inbox::sync_sight(self);
 		super::canvas::tick(self);
 		// An occlusion change is an app-frame cause even if no DOM changed.

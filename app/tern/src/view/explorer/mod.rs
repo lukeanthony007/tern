@@ -249,12 +249,11 @@ pub(in crate::view) static FACTORY: super::block::Factory = super::block::Factor
 
 /// Synchronizes one Explorer block `pane_id`.
 pub fn sync(app: &mut Tern, pane_id: u64) {
-	let Some(block) = app
-		.session
-		.pane(pane_id)
-		.and_then(|p| p.explorer())
-		.cloned()
-	else {
+	let Some(pane) = app.session.pane(pane_id) else {
+		return;
+	};
+	let scale = pane.content_scale();
+	let Some(block) = pane.explorer().cloned() else {
 		return;
 	};
 	let host = hosts::host_of(pane_id);
@@ -267,7 +266,7 @@ pub fn sync(app: &mut Tern, pane_id: u64) {
 			let doc = view.preview.doc.borrow();
 			if let Some(doc) = doc.as_ref() {
 				handle.with_view(&mut app.ui, |ui, fv| {
-					super::file::sync_preview(ui, fv, doc, &app.session.settings.files);
+					super::file::sync_preview(ui, fv, doc, &app.session.settings.files, scale);
 				});
 			}
 		}

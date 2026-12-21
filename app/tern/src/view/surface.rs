@@ -466,6 +466,8 @@ impl Routes {
 pub struct PaneCx<'a> {
 	/// The pane.
 	pub id:       u64,
+	/// This block's scale relative to the rest of the window.
+	pub scale:    f32,
 	/// Where the pane works ([`crate::session::Pane::cwd`]): what the
 	/// images of its chats' Markdown resolve relative sources against
 	/// ([`tern_surface::Env::images`]).
@@ -954,8 +956,8 @@ fn env<'a>(
 		surfaces,
 		dark: cx.dark,
 		reduce_motion: cx.reduce_motion,
-		font: cx.font,
-		ui_font: cx.ui_font,
+		font: cx.font * pane.scale,
+		ui_font: cx.ui_font * pane.scale,
 		cell,
 		advance,
 		now,

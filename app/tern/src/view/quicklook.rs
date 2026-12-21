@@ -331,7 +331,7 @@ pub fn sync(app: &mut Tern) {
 	if let Some(handle) = editor(app) {
 		handle.with(&mut app.ui, |ui, view, doc| {
 			if let Some(doc) = doc {
-				file::sync_preview(ui, view, doc, &app.session.settings.files);
+				file::sync_preview(ui, view, doc, &app.session.settings.files, 1.0);
 			}
 		});
 	}
@@ -1208,7 +1208,7 @@ fn present_text(
 	preview.handle.with_view(&mut app.ui, |ui, view| {
 		let mut source = preview.doc.borrow_mut();
 		let doc = source.insert(Document::new(text, meta, &waker));
-		file::sync_preview(ui, view, doc, &app.session.settings.files);
+		file::sync_preview(ui, view, doc, &app.session.settings.files, 1.0);
 		match parsed {
 			Some(parsed) => view.show_parsed(ui, doc, parsed),
 			None => view.show(ui, Some(doc)),

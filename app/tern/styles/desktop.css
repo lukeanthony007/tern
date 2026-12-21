@@ -1,15 +1,18 @@
 @scope (html) {
 	html.lay-tiles.tn-desktop {
-		--ws-limit: calc(32vw / var(--tn-zoom, 1));
-		--ws-left: min(var(--ws-left-width, var(--ws-l)), var(--ws-limit));
-		--ws-right: min(var(--ws-right-width, var(--ws-r)), var(--ws-limit));
-		--ws-left-space: calc(var(--ws-left) + var(--ws-gap) - var(--ws-top));
-		--ws-right-space: calc(var(--ws-right) + var(--ws-gap) - var(--ws-top));
+		/* Zoomed chrome already measures vw in window pixels. Only the
+		   unzoomed panel multiplies its entire inset by the interface scale. */
+		--ws-limit: 32vw;
+		--ws-panel-limit: calc(var(--ws-limit) / var(--tn-zoom, 1));
+		--ws-left: var(--ws-left-width, var(--ws-l));
+		--ws-right: var(--ws-right-width, var(--ws-r));
+		--ws-left-space: calc(min(var(--ws-left), var(--ws-panel-limit)) + var(--ws-gap) - var(--ws-top));
+		--ws-right-space: calc(min(var(--ws-right), var(--ws-panel-limit)) + var(--ws-gap) - var(--ws-top));
 		--ws-start: var(--ws-bar);
 		--ws-end: var(--ws-bar);
 		--ws-row: calc(var(--ws-top) + var(--ws-h) + var(--ws-top));
-		&:has(.ws-left.window:not(.folded)) { --ws-start: calc(var(--ws-left) + var(--ws-gap)); }
-		&:has(.ws-right.window:not(.folded)) { --ws-end: calc(var(--ws-right) + var(--ws-gap)); }
+		&:has(.ws-left.window:not(.folded)) { --ws-start: calc(min(var(--ws-left), var(--ws-limit)) + var(--ws-gap)); }
+		&:has(.ws-right.window:not(.folded)) { --ws-end: calc(min(var(--ws-right), var(--ws-limit)) + var(--ws-gap)); }
 		&:has(.ws-left.folded) { --ws-left-space: 0px; }
 		&:has(.ws-right.folded) { --ws-right-space: 0px; }
 		&.glass {
@@ -57,8 +60,8 @@
 			&.window > .su-grip { top: calc(0px - var(--ws-h) - var(--ws-top)); }
 			&.folded { display: none; }
 		}
-		.ws-left { left: 0; width: var(--ws-left); }
-		.ws-right { right: 0; width: var(--ws-right); }
+		.ws-left { left: 0; width: min(var(--ws-left), var(--ws-limit)); }
+		.ws-right { right: 0; width: min(var(--ws-right), var(--ws-limit)); }
 		.ws-content, .ws-body, .ws-tabs {
 			display: flex;
 			flex-direction: column;
@@ -74,11 +77,6 @@
 			justify-content: space-between;
 			padding: 0 var(--ws-bar);
 			.ws-button { flex: none; }
-		}
-		/* Match the visible pair without coupling the two resize handles. */
-		&:has(.ws-left:not(.folded)):has(.ws-right:not(.folded)) {
-			.ws-header { width: min(var(--ws-left), var(--ws-right)); }
-			.ws-right .ws-header { align-self: flex-end; }
 		}
 		.ws-view {
 			min-width: 0;

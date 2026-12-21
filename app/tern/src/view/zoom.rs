@@ -37,7 +37,9 @@
 //! the interface's by as many pixels (as ⌘+ ⌘− do), saved as the settings.
 //! Over a browser block's page they scale its page zoom instead, in
 //! [`PAGE_STEPS`] within [`PAGE_RANGE`], kept with the block's page.
-//! Phaseless steps (Ctrl+wheel) are left to the page.
+//! Phaseless steps (Ctrl+wheel) are left to the page outside a composed
+//! desktop. On a desktop the block under the pointer owns the gesture, and the
+//! font commands address the focused block. Window chrome keeps its own scale.
 
 use std::convert::Infallible;
 
@@ -131,8 +133,101 @@ pub fn font_size(app: &Tern) -> u16 {
 	}
 }
 
+// Workspace's discrete mouse and keyboard stops. Trackpads can land between
+// them.
+const STEPS: [u16; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+fn step_block(app: &mut Tern, id: u64, by: Option<i16>) -> bool {
+	let Some(pane) = app.session.pane(id) else {
+		return false;
+	};
+	let current = pane.content_percent();
+	let next = match by {
+		None => 100,
+		Some(n) if n > 0 => STEPS.into_iter().find(|&x| x > current).unwrap_or(current),
+		Some(_) => STEPS
+			.into_iter()
+			.rev()
+			.find(|&x| x < current)
+			.unwrap_or(current),
+	};
+	set_block(app, id, next)
+}
+
+/// Keep pointer zoom local even when the pointer is over an unfocused split.
+pub(super) fn mount_block(doc: &mut Document, body: NodeId, id: u64) {
+	doc.on_capture_event(body, EventKind::Wheel, move |doc, ev| {
+		if !ev.mods.primary || ev.delta.y == 0.0 || !doc.has_class(doc.root(), "tn-desktop") {
+			return;
+		}
+		ev.stop();
+		ev.prevent();
+		let dy = ev.delta.y;
+		let precise = ev.precise;
+		super::defer_tracked(doc, move |app| {
+			let changed = if precise && dy.abs() < 50.0 {
+				scale_block(app, id, (-dy / 100.0).exp())
+			} else {
+				step_block(app, id, Some(if dy < 0.0 { 1 } else { -1 }))
+			};
+			if changed {
+				app.render();
+			}
+		});
+	});
+	doc.on_event(body, EventKind::Magnify, move |doc, ev| {
+		if ev.is_prevented() || !doc.has_class(doc.root(), "tn-desktop") {
+			return;
+		}
+		ev.stop();
+		ev.prevent();
+		let scale = ev.scale;
+		let wheel = ev.phase == ScrollPhase::None;
+		super::defer_tracked(doc, move |app| {
+			// Linux and Windows translate Ctrl+wheel to a phaseless pinch.
+			// A notch must be one step, not a trackpad-sized jump.
+			let changed = if wheel {
+				scale != 1.0 && step_block(app, id, Some(if scale > 1.0 { 1 } else { -1 }))
+			} else {
+				app.session.settings.pinch_zoom && scale_block(app, id, scale)
+			};
+			if changed {
+				app.render();
+			}
+		});
+	});
+}
+
+fn scale_block(app: &mut Tern, id: u64, scale: f32) -> bool {
+	let Some(pane) = app.session.pane(id) else {
+		return false;
+	};
+	let percent = (f32::from(pane.content_percent()) * scale).round() as u16;
+	set_block(app, id, percent)
+}
+
+fn set_block(app: &mut Tern, id: u64, percent: u16) -> bool {
+	if !app.session.set_content_zoom(id, percent) {
+		return false;
+	}
+	// Explorer computes its column count in local px even when the split hasn't
+	// moved.
+	if app.session.pane(id).is_some_and(Pane::is_explorer) {
+		app.ui.renotify_sizes();
+	}
+	true
+}
+
 /// Steps the focused view's font, or resets it when `by` is absent.
 pub fn step_font(app: &mut Tern, by: Option<i16>) {
+	if app.ui.has_class(app.ui.root(), "tn-desktop")
+		&& super::quicklook::focused(app).is_none()
+		&& super::draft::focused(app).is_none()
+		&& let Some(id) = app.session.focus_id()
+	{
+		step_block(app, id, by);
+		return;
+	}
 	let s = &app.session.settings;
 	if editor_active(app) {
 		let px = by.map_or(DEFAULT_FONT, |step| s.files.font_size.saturating_add_signed(step));
@@ -243,6 +338,35 @@ fn sized(font: u16, scale: f32) -> u16 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[cfg(native)]
+	#[test]
+	fn zooming_an_unfocused_split_leaves_its_neighbor_and_window_alone() {
+		use crate::{layout::Axis, session::Session, settings::Settings};
+		let settings = Settings { shell: String::from("/bin/sh"), ..Default::default() };
+		let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+		let left = app.session.focus_id().unwrap();
+		app.session.split(Axis::Row);
+		let right = app.session.focus_id().unwrap();
+		let font = app.session.settings.font_size;
+		let chrome = factor(&app);
+		let scale = |app: &Tern, id| app.session.pane(id).unwrap().content_scale();
+		step_block(&mut app, left, Some(1));
+		assert_eq!(scale(&app, left), 1.1);
+		assert_eq!(scale(&app, right), 1.0);
+		assert_eq!(app.session.focus_id(), Some(right));
+		scale_block(&mut app, left, 3.0);
+		assert_eq!(scale(&app, left), 2.0);
+		assert!(!step_block(&mut app, left, Some(1)));
+		scale_block(&mut app, right, 0.1);
+		assert_eq!(scale(&app, right), 0.5);
+		assert!(!step_block(&mut app, right, Some(-1)));
+		step_block(&mut app, left, None);
+		assert_eq!(scale(&app, left), 1.0);
+		assert_eq!(scale(&app, right), 0.5);
+		assert_eq!(app.session.settings.font_size, font);
+		assert_eq!(factor(&app), chrome);
+	}
 
 	#[test]
 	fn the_font_follows_the_pinch_within_its_range() {

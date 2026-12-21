@@ -746,7 +746,8 @@ impl PaneView {
 		grid.set_options(ui, style.options);
 		// The phone's touch controls over the cells (term_blocks.rs).
 		grid.set_touch(ui, style.touch);
-		grid.set_font(ui, style.font);
+		let font = (f32::from(style.font) * pane.content_scale()).round() as u16;
+		grid.set_font(ui, font);
 		// An exited program's transcript draws once more, its surfaces closed.
 		if let Some(term) = pane.term.as_mut().or(pane.ended.as_mut()) {
 			super::surface::sync(ui, grid, &mut self.surfaces, term, me, cx);
@@ -763,7 +764,7 @@ impl PaneView {
 			self.inner,
 			pane,
 			style.options,
-			style.font,
+			font,
 			me.focused,
 			style.tmux_status,
 			cx,
@@ -1609,6 +1610,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 	// In the body, so the bar spans and clips to the content's rounded box
 	// in every layout.
 	sync_progress(doc, inner, None);
+	super::zoom::mount_block(doc, inner, id);
 	// Whatever happens in the body makes this the focused pane, whichever
 	// block it shows: a press (in the capture phase, so no handler in the
 	// block can keep it), keyboard focus moving in, or a web view in it
@@ -2224,6 +2226,7 @@ fn fit_warm(app: &mut Tern, cx: &super::surface::Cx) {
 			let caption = super::surface::caption(pane, &label);
 			let me = super::surface::PaneCx {
 				id: w.pane,
+				scale: pane.content_scale(),
 				dir: pane.dir.path.clone(),
 				focused: look.typed == Some(w.pane),
 				caption,
@@ -2596,6 +2599,7 @@ fn sync(app: &mut Tern, change: Change) {
 		.as_ref()
 		.map_or_default(|m| m.cards.clone());
 	let grid_style = GridStyle::of(&app.session.settings, one);
+	let ui_scale = super::zoom::factor(app);
 	let studio = super::shell::layout(app) == Some(crate::settings::Layout::Studio);
 	let pacing = *FOCUS_PACE;
 	let dim = app.session.settings.unfocused_dim;
@@ -2831,6 +2835,16 @@ fn sync(app: &mut Tern, change: Change) {
 		let Some(pane) = session.pane_mut(view.id) else {
 			continue;
 		};
+		let scale = pane.content_scale();
+		let local = (scale != 1.0).then_some(scale * ui_scale);
+		struct ContentZoom;
+		ui.memo::<ContentZoom, _>(view.inner, local, |doc, body| {
+			if let Some(zoom) = local {
+				doc.style(body).var("--tn-zoom", zoom);
+			} else {
+				doc.style(body).clear_var("--tn-zoom");
+			}
+		});
 		watch_chat_startup(ui, stage.root, pane);
 		// A card on a plane always wears its header, its handle; the
 		// Workplane under them wears none, its tab names it.
@@ -2840,6 +2854,7 @@ fn sync(app: &mut Tern, change: Change) {
 			let label = pane.label();
 			let me = super::surface::PaneCx {
 				id: view.id,
+				scale,
 				dir: pane.dir.path.clone(),
 				focused: worn.typed == Some(view.id),
 				caption: super::surface::caption(pane, &label),
@@ -4614,6 +4629,7 @@ pub fn fit(app: &mut Tern) {
 	let shown = super::surface::Cx::of(app, true);
 	let mut asks = Vec::new();
 	let mut resized = false;
+	let resizing_rail = super::surfaces::resizing(app);
 	let Tern { ui, session, stage, .. } = app;
 	let visible_set: HashSet<u64> = visible.iter().copied().collect();
 	let motion = stage.motion.as_ref();
@@ -4670,10 +4686,9 @@ pub fn fit(app: &mut Tern) {
 			places,
 			run_code,
 		) {
-			// Rewrapping a long scrollback takes a frame of its own: one in
-			// the middle of a glide shows as a stall, one after it lands
-			// does not. Any glide counts: the stall is the whole window's.
-			if motion.is_some()
+			// Keep live terminal sizes current, but settle long scrollback
+			// only after a pane glide or a sidebar drag has landed.
+			if (motion.is_some() || resizing_rail)
 				&& let Some(resize) = planned.fit.resize
 				&& resize.settles()
 			{
@@ -4723,6 +4738,7 @@ pub fn fit(app: &mut Tern) {
 				let caption = super::surface::caption(pane, &label);
 				let me = super::surface::PaneCx {
 					id: view.id,
+					scale: pane.content_scale(),
 					dir: pane.dir.path.clone(),
 					focused,
 					caption,
@@ -4966,6 +4982,7 @@ pub fn tick(app: &mut Tern) -> bool {
 				let caption = super::surface::caption(pane, &label);
 				let me = super::surface::PaneCx {
 					id: view.id,
+					scale: pane.content_scale(),
 					dir: pane.dir.path.clone(),
 					focused: typed == Some(view.id),
 					caption,

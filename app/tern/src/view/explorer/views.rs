@@ -623,9 +623,19 @@ pub fn fit_crumbs(app: &mut Tern, pane_id: u64) {
 	}
 }
 
+/// Explorer block `pane_id`'s `--tn-zoom`: the font size's zoom times the
+/// pane's content scale.
+fn pane_zoom(app: &Tern, pane_id: u64) -> f32 {
+	crate::view::zoom::factor(app).max(0.5)
+		* app
+			.session
+			.pane(pane_id)
+			.map_or(1.0, crate::session::Pane::content_scale)
+}
+
 /// Reflow a Grid only when its measured width changes the column count.
 fn fit_width(app: &mut Tern, pane_id: u64, width: f32) {
-	let zoom = crate::view::zoom::factor(app).max(0.5);
+	let zoom = pane_zoom(app, pane_id);
 	let Some(view) = app.stage.registered_mut::<ExplorerView>(pane_id) else {
 		return;
 	};
@@ -722,7 +732,7 @@ fn pane_action(app: &mut Tern, pane_id: u64, act: &PaneAct) {
 			else {
 				return;
 			};
-			let zoom = crate::view::zoom::factor(app).max(0.5);
+			let zoom = pane_zoom(app, pane_id);
 			match drag {
 				GripDrag::Inspector { x: from, width } => {
 					let width = (f32::from(width) - (*x - from) / zoom)
@@ -980,7 +990,7 @@ pub fn sync_pane(app: &mut Tern, pane_id: u64, block: &ExplorerBlock) {
 	let host = hosts::host_of(pane_id);
 	let today = jiff::Zoned::now().date();
 	let now_secs = jiff::Timestamp::now().as_second();
-	let zoom = crate::view::zoom::factor(app).max(0.5);
+	let zoom = pane_zoom(app, pane_id);
 
 	let cut: Vec<PathBuf> = app
 		.explorer
