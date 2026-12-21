@@ -99,6 +99,14 @@ history and `pushed:false` when focusing the same target adds no entry.
 Use `passKeys:true` while typing or walking search results to let the
 application handle keys instead of orbiting, panning or resetting the view.
 
+`chart-spatial-constellation` adds `camera: {"kind":"track","point":"sun","seq":1}`
+to centre an id at the current zoom. A `constellation` object takes one `charges`
+entry per point (−10000 to 0), one `springs` entry per segment (`distance` and
+`strength` 0–10000), a charge `range` (0.001–1000000) and a decorative `stars`
+count (0–4096). Supply `simulation:{}` for a cooling layout, omit to freeze.
+Continuous `fields` are incompatible. Use `spatialLayer` on rows or columns
+to place `tools`, `summary` or `inspector` over a `stage` container.
+
 With `chart-spatial-camera`, send a `camera` command to change the view:
 
 - `{"kind":"frame","seq":1,"points":["sun","earth"]}` fits 1–8192 distinct

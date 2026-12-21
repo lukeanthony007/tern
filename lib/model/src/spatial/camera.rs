@@ -14,7 +14,7 @@ use stencil_color::Rgba;
 use stencil_math::{DVec3, Mat4, Quat, Vec2, Vec3, camera::rh::proj::directx::perspective};
 use stencil_mesh::orbit::{RADIANS_PER_PX, vertical_fov};
 
-use super::{Material, Point};
+use super::{Material, Point, Scene};
 use crate::ModelView;
 
 /// Field of view across the viewport's narrower axis, radians.
@@ -93,6 +93,30 @@ impl Camera {
 		Self { target: center, rotation: Quat::IDENTITY, distance: fit, fit, center, radius }
 	}
 
+	/// Constellation home fit: enclose point centers, with the original
+	/// twenty-unit minimum radius and no generic framing margin.
+	pub(super) fn fit_constellation(points: &[Point]) -> Self {
+		let (center, reach) =
+			enclose(points.iter().map(|p| (p.position, 0.0))).unwrap_or((DVec3::ZERO, 0.0));
+		let radius = bounded_radius(center, reach.max(20.0));
+		let center = center.as_vec3();
+		let fit = radius / (FOV * 0.5).sin();
+		Self { target: center, rotation: Quat::IDENTITY, distance: fit, fit, center, radius }
+	}
+
+	/// Start at the original observation distance, before auto-framing.
+	pub(super) fn opening(self) -> Self {
+		Self { target: Vec3::ZERO, distance: 600.0, ..self }
+	}
+
+	pub(super) fn for_scene(scene: &Scene) -> Self {
+		if scene.constellation.is_some() {
+			Self::fit_constellation(&scene.points)
+		} else {
+			Self::fit(&scene.points)
+		}
+	}
+
 	/// This view turned on the points of `points` at `indices`, from far
 	/// enough that they fill the narrower axis: same rotation and depth
 	/// range, the distance within [`ZOOM_RANGE`] of the fit. A star counts
@@ -113,6 +137,11 @@ impl Camera {
 		let distance = framing_distance(bounded_radius(center, reach))
 			.clamp(self.fit / ZOOM_RANGE.0, self.fit / ZOOM_RANGE.1);
 		Self { target: center.as_vec3(), distance, ..*self }
+	}
+
+	/// Move the look-at point only, retaining zoom and viewing angle.
+	pub(super) fn tracked(self, target: Vec3) -> Self {
+		Self { target, ..self }
 	}
 
 	pub(super) fn padded(mut self, padding: f32) -> Self {
@@ -842,6 +871,19 @@ mod tests {
 		assert!(tiny.radius >= STAR_BODY * STAR_DIAMETER.0 * 0.5 - 1e-6);
 		camera.zoom(4.0, size * 0.5, size);
 		assert!((camera.zoom_ratio() - 4.0).abs() < 1e-4);
+	}
+
+	#[test]
+	fn constellation_fit_uses_point_centers_and_original_radius_floor() {
+		let points = [point(-3.0, 0.0, 0.0, 100.0), point(3.0, 0.0, 0.0, 100.0)];
+		let fitted = Camera::fit_constellation(&points);
+		assert_eq!(fitted.target, Vec3::ZERO);
+		assert_eq!(fitted.radius, 20.0);
+		assert_eq!(fitted.distance, 20.0 / (FOV * 0.5).sin());
+		let points = [point(-30.0, 0.0, 0.0, 100.0), point(30.0, 0.0, 0.0, 100.0)];
+		let fitted = Camera::fit_constellation(&points);
+		assert_eq!(fitted.radius, 30.0);
+		assert_eq!(fitted.distance, 30.0 / (FOV * 0.5).sin());
 	}
 
 	#[test]

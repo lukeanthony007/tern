@@ -109,6 +109,7 @@ pub(super) fn build(
 	segments: &[super::Segment],
 	atmosphere: &[super::Cloud],
 	dynamic: bool,
+	sky: Option<usize>,
 ) -> Arc<Model> {
 	let stars = points
 		.iter()
@@ -116,7 +117,7 @@ pub(super) fn build(
 		.count();
 	let solids = points.len() - stars;
 	let sphere = (solids != 0).then(|| sphere_for(solids, dynamic));
-	let unlit = segments.len() * 2 + stars + atmosphere.len();
+	let unlit = segments.len() * 2 + stars + atmosphere.len() + sky.unwrap_or_default();
 	let mut vertices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.normals.len()) + unlit);
 	let mut indices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.indices.len()) + unlit);
 	if let Some(sphere) = sphere {
@@ -173,10 +174,44 @@ pub(super) fn build(
 			..ModelVertex::default()
 		});
 	}
+	// A deterministic shell keeps the same landmarks across filtering and
+	// refreshes.
+	if let Some(count) = sky {
+		let mut seed = 47u32;
+		let mut random = || {
+			seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+			(seed >> 8) as f32 / 16777216.0
+		};
+		for _ in 0..count {
+			let z = random() * 2.0 - 1.0;
+			let (sin, cos) = (random() * std::f32::consts::TAU).sin_cos();
+			let radius = (1.0 - z * z).sqrt();
+			indices.push(vertices.len() as u32);
+			vertices.push(ModelVertex {
+				position: Vec3::new(cos * radius, sin * radius, z),
+				color: stencil_color::Rgba8::new(
+					214,
+					226,
+					240,
+					(30.0 + 140.0 * random().powi(3)) as u8,
+				),
+				uv: Vec2::new(-1.0, 0.0),
+				..ModelVertex::default()
+			});
+		}
+	}
 	let sprites = indices.len() as u32;
 	let parts = vec![
 		ModelPart { topology: Topology::Triangles, range: 0..spheres, material: 0 },
-		ModelPart { topology: Topology::Lines, range: spheres..lines, material: 1 },
+		ModelPart {
+			topology: if sky.is_some() {
+				Topology::Beams
+			} else {
+				Topology::Lines
+			},
+			range:    spheres..lines,
+			material: 1,
+		},
 		ModelPart { topology: Topology::Stars, range: lines..sprites, material: 2 },
 	];
 	let materials = vec![
@@ -225,12 +260,24 @@ impl super::Viewport {
 		let mut state = ModelState { version: self.look.version + 1, ..Default::default() };
 		// A moving graph updates both ends of many links. Upload one contiguous
 		// patch rather than allocating and submitting a buffer per body and edge.
-		let mut batch = self.layout.as_ref().map(|_| source.to_vec());
+		let sky = self.scene.constellation.as_ref().map_or(0, |c| c.stars);
+		let hover = self.hover.filter(|_| self.scene.constellation.is_some());
+		let mut neighbours = BTreeSet::new();
+		if let Some(h) = hover {
+			for edge in &self.scene.segments {
+				let [a, b] = edge.ends.map(|j| j as usize);
+				if a == h {
+					neighbours.insert(b);
+				}
+				if b == h {
+					neighbours.insert(a);
+				}
+			}
+		}
+		let repaint = self.layout.is_some() || hover.is_some();
+		let mut batch = repaint.then(|| source[..source.len() - sky].to_vec());
 		let changed = |i| {
-			self.layout.is_some()
-				|| active.contains(&i)
-				|| self.painted.contains(&i)
-				|| self.displaced.contains(&i)
+			repaint || active.contains(&i) || self.painted.contains(&i) || self.displaced.contains(&i)
 		};
 		fn patch<'a>(
 			state: &'a mut ModelState,
@@ -276,7 +323,15 @@ impl super::Viewport {
 					},
 					Material::Star { .. } => {
 						v.position = p.position;
-						if hot || selected {
+						if self.scene.constellation.is_some() {
+							if hot && !selected {
+								v.uv.x *= 1.4;
+								v.uv.y = 1.8;
+								v.color.0[3] = 255;
+							} else if hover.is_some() && !hot {
+								v.color.0[3] = if neighbours.contains(&i) { 255 } else { 89 };
+							}
+						} else if hot || selected {
 							v.uv.x *= if selected { 1.6 } else { 1.3 };
 							v.uv.y = (v.uv.y + if selected { 1.5 } else { 0.8 }).min(4.0);
 							v.color.0[3] = 255;
@@ -295,7 +350,13 @@ impl super::Viewport {
 			let lit = ends.iter().any(|j| active.contains(j));
 			for (v, j) in vertices.iter_mut().zip(ends) {
 				v.position = points[j].position;
-				if lit && v.color.0[3] != 0 {
+				if self.scene.constellation.is_some() {
+					if ends.iter().any(|&j| self.hover == Some(j)) {
+						v.color.0[3] = v.color.0[3].max(217);
+					} else if hover.is_some() && self.selected.is_empty() {
+						v.color.0[3] = (f32::from(v.color.0[3]) * 0.55).round() as u8;
+					}
+				} else if lit && v.color.0[3] != 0 {
 					v.color.0[3] = v.color.0[3].max(210);
 					for channel in &mut v.color.0[..3] {
 						*channel += (255 - *channel) / 3;
@@ -362,7 +423,7 @@ mod tests {
 			ends:  [3, 0],
 			color: Rgba8::new(10, 20, 30, 40),
 		}];
-		let model = build(&points, &segments, &[], false);
+		let model = build(&points, &segments, &[], false, None);
 		let parts = model.parts();
 		assert_eq!(parts.iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Triangles,
@@ -390,7 +451,7 @@ mod tests {
 	fn an_all_star_scene_tessellates_no_spheres() {
 		let points = [point(0.0, STAR), point(1.0, STAR), point(2.0, STAR)];
 		let segments = [Segment { ends: [0, 2], color: Rgba8::new(1, 2, 3, 255) }];
-		let model = build(&points, &segments, &[], false);
+		let model = build(&points, &segments, &[], false, None);
 		assert_eq!(model.vertices().len(), points.len() + 2);
 		assert_eq!(model.parts().iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Lines,

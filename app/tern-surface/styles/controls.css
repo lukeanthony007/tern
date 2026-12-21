@@ -6,6 +6,51 @@
 
 /* ---------- button (kinds/button.rs): md 28px for bars, heads and forms; sm 22px inline */
 @scope (.sf-region, .sf-button, .sf-col, .sf-row, .sf-card, .sf-section, .sf-rule, .sf-badge, .sf-kbd, .sf-icon, .sf-stats, .sf-spinner, .sf-shimmer, .sf-elapsed, .sf-progress, .sf-rate, .sf-status, .sf-seg, .sf-toast, .sf-overlay, .sf-picker, .sf-prefs, .sf-chart, .sf-meter, .sf-effort, .sf-tool, .sf-checklist, .sf-agent, .sf-block) {
+	.sf-layer-stage {
+		position: relative;
+		overflow: hidden;
+	}
+	.sf-layer-tools, .sf-layer-summary, .sf-layer-inspector {
+		position: absolute;
+		z-index: 2;
+		max-width: 96%;
+		padding: 5px;
+		border-radius: var(--ctl-r);
+		background: color-mix(in oklab, var(--bg-2) 76%, transparent);
+		backdrop-filter: var(--pop-filter);
+	}
+	.sf-layer-tools .sf-button[data-variant='primary'] {
+		background: var(--fill-3);
+		color: var(--t1);
+	}
+	.sf-layer-tools {
+		top: 6px;
+		left: 6px;
+	}
+	.sf-layer-summary, .sf-layer-inspector {
+		right: 6px;
+		bottom: 6px;
+		padding: 10px;
+		font: 400 12px/16px var(--sans);
+	}
+	.sf-layer-summary {
+		width: 266px;
+	}
+	.sf-layer-inspector {
+		left: 6px;
+	}
+	.sf-constellation .spatial-label {
+		background: transparent;
+		font: 500 11px/16px var(--sans);
+		text-shadow: 0 0 4px #0009;
+	}
+	.sf-constellation .spatial-label.spatial-focus {
+		background: color-mix(in oklab, var(--bg-2) 85%, transparent);
+	}
+	.sf-layer-tools .sf-button[data-size='sm'], .sf-layer-summary .sf-button[data-size='sm'] {
+		font: 500 11px/16px var(--sans);
+		padding: 2px 6px;
+	}
 	.sf-spatial {
 		position: relative;
 		overflow: hidden;

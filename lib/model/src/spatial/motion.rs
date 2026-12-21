@@ -62,6 +62,7 @@ struct Coast {
 #[derive(Default)]
 pub(super) struct Kinetics {
 	tracker: VelocityTracker,
+	steer:   Option<(Camera, f64, f64)>,
 	grab:    Option<Grab>,
 	coast:   Option<Coast>,
 	wheel:   WheelScroll,
@@ -71,9 +72,17 @@ pub(super) struct Kinetics {
 
 impl Kinetics {
 	pub(super) fn interrupt(&mut self) {
+		self.steer = None;
 		self.grab = None;
 		self.coast = None;
 		self.wheel.clear();
+	}
+
+	/// Integrate input into a destination, not into the partially eased pose.
+	pub(super) fn destination(&mut self, from: Camera, now: f64) -> &mut Camera {
+		let (to, _, last) = self.steer.get_or_insert((from, now, now));
+		*last = now;
+		to
 	}
 
 	pub(super) fn begin(&mut self, at: Vec2, now: f64) {
@@ -149,6 +158,20 @@ impl Viewport {
 		let Some(k) = &mut self.kinetics else {
 			return false;
 		};
+		if let Some((to, previous, last)) = &mut k.steer {
+			to.update_bounds(self.home);
+			if reduced || now - *last >= 700.0 {
+				self.camera = *to;
+				k.steer = None;
+				return false;
+			}
+			// Twenty percent per reference frame at 60 Hz, independent of refresh
+			// rate.
+			let fraction = 1.0 - 0.8f32.powf(((now - *previous).max(0.0) * 0.06) as f32);
+			self.camera = self.camera.interpolate(*to, fraction);
+			*previous = now;
+			return true;
+		}
 		if let Some(g) = &mut k.grab {
 			let elasticity = self.scene.motion.unwrap().elasticity as f64;
 			let params =

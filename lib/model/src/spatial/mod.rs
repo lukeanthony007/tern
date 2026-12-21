@@ -106,34 +106,75 @@ pub struct Cloud {
 	pub falloff: f32,
 }
 
+/// A force-directed link, with endpoint-degree weighting already applied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+	/// Rest distance between centers in world units.
+	pub distance: f32,
+	/// Fraction of the error corrected at full temperature.
+	pub strength: f32,
+}
+
+/// A cooling network, distinct from the continuously driven field solver.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Constellation {
+	/// Negative repulsive charge per point.
+	pub charges: Vec<f32>,
+	/// One physical link per segment.
+	pub springs: Vec<Spring>,
+	/// Maximum range of the many-body force.
+	pub range:   f32,
+	/// Background lights, excluded from framing, picking and simulation.
+	pub stars:   usize,
+}
+
+impl Constellation {
+	/// Validate parallel data before passing it to the solver.
+	#[must_use]
+	pub fn valid(&self, points: usize, segments: usize) -> bool {
+		self.charges.len() == points
+			&& self.springs.len() == segments
+			&& self.stars <= 4096
+			&& (0.001..=1e6).contains(&self.range)
+			&& self.charges.iter().all(|v| (-10000.0..=0.0).contains(v))
+			&& self
+				.springs
+				.iter()
+				.all(|s| (0.0..=10000.0).contains(&s.distance) && (0.0..=10000.0).contains(&s.strength))
+	}
+}
+
 /// Owned scene data. Only named markers are interactive. Empty `ids` means
 /// a decorative scene; otherwise one optional unique name per point.
 #[derive(Default)]
 pub struct Scene {
+	/// Per-edge springs and point charges, or a static constellation without
+	/// simulation.
+	pub constellation: Option<Constellation>,
 	/// Leave keys to the surrounding application, for example during search.
-	pub pass_keys:   bool,
+	pub pass_keys:     bool,
 	/// A one-shot camera command, keyed independently of geometry updates.
-	pub camera:      Option<CameraCue>,
+	pub camera:        Option<CameraCue>,
 	/// Override the current selection without simulating a click.
-	pub selection:   Option<BTreeSet<usize>>,
+	pub selection:     Option<BTreeSet<usize>>,
 	/// World-space markers.
-	pub points:      Vec<Point>,
+	pub points:        Vec<Point>,
 	/// Connections indexed into `points`.
-	pub segments:    Vec<Segment>,
+	pub segments:      Vec<Segment>,
 	/// Stable keys retained across changes of order.
-	pub ids:         Vec<Option<String>>,
+	pub ids:           Vec<Option<String>>,
 	/// Enable force-directed positioning of named markers.
-	pub simulation:  Option<Simulation>,
+	pub simulation:    Option<Simulation>,
 	/// Additional world and pointer forces, evaluated by the graph solver.
-	pub fields:      Vec<Field>,
+	pub fields:        Vec<Field>,
 	/// Light attached to markers, in addition to their own materials.
-	pub atmosphere:  Vec<Cloud>,
+	pub atmosphere:    Vec<Cloud>,
 	/// Optional pointer and camera dynamics.
-	pub motion:      Option<Motion>,
+	pub motion:        Option<Motion>,
 	/// Empty or one entry per point, in point order.
-	pub constraints: Vec<Constraint>,
+	pub constraints:   Vec<Constraint>,
 	/// Optional projected names, relationships and component hosts.
-	pub info:        Information,
+	pub info:          Information,
 }
 
 /// A scene mounted on one element. Its camera, drag and GPU resources have the
@@ -198,7 +239,11 @@ impl Viewport {
 				return false;
 			}
 		}
-		if simulation.is_some_and(|config| named.is_empty() || !config.valid())
+		if scene
+			.constellation
+			.as_ref()
+			.is_some_and(|c| !c.valid(points.len(), segments.len()) || !scene.fields.is_empty())
+			|| simulation.is_some_and(|config| named.is_empty() || !config.valid())
 			|| scene.fields.len() > 32
 			|| (!scene.fields.is_empty()
 				&& (simulation.is_none() || scene.fields.iter().any(|f| !f.valid(ids))))
@@ -257,7 +302,28 @@ impl Viewport {
 		let mut layout = Layout::new(&scene);
 		let retained = doc.painted::<Self>(el).map(|old| {
 			if let Some(layout) = &mut layout {
-				layout.inherit(&mut scene.points, constraints, &named, &old);
+				let same_network = scene.constellation.is_some()
+					&& scene.constellation == old.scene.constellation
+					&& scene.simulation == old.scene.simulation
+					&& scene.ids == old.scene.ids
+					&& scene
+						.segments
+						.iter()
+						.map(|s| s.ends)
+						.eq(old.scene.segments.iter().map(|s| s.ends));
+				layout.inherit(&mut scene.points, constraints, &named, &old, same_network);
+			}
+			// Freezing and resuming a constellation must not put its stars back at
+			// their seeds.
+			if scene.constellation.is_some()
+				&& old.scene.constellation.is_some()
+				&& (layout.is_none() || old.layout.is_none())
+			{
+				for (i, id) in old.scene.ids.iter().enumerate() {
+					if let Some(&j) = id.as_deref().and_then(|id| named.get(id)) {
+						scene.points[j].position = old.scene.points[i].position;
+					}
+				}
 			}
 			let selected = old
 				.selected
@@ -273,12 +339,21 @@ impl Viewport {
 				.and_then(|t| t.remap(&old.scene.ids, &named));
 			(selected, hover, target)
 		});
-		let home = Camera::fit(&scene.points);
-		let model =
-			geometry::build(&scene.points, &scene.segments, &scene.atmosphere, layout.is_some());
+		if reduced && let Some(layout) = &mut layout {
+			layout.settle(&mut scene);
+		}
+		let home = Camera::for_scene(&scene);
+		let model = geometry::build(
+			&scene.points,
+			&scene.segments,
+			&scene.atmosphere,
+			layout.is_some(),
+			scene.constellation.as_ref().map(|c| c.stars),
+		);
 		if let Some((selected, hover, target)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
-				v.kinetics = scene.motion.map(|_| Box::default());
+				v.kinetics =
+					(scene.motion.is_some() || scene.constellation.is_some()).then(Box::default);
 				v.scene = scene;
 				v.layout = layout;
 				v.model = model;
@@ -290,7 +365,19 @@ impl Viewport {
 				}
 				v.target = target;
 				v.hover = hover;
-				v.selected = v.scene.selection.take().unwrap_or(selected);
+				if let Some(controlled) = v.scene.selection.take() {
+					if v
+						.target
+						.as_ref()
+						.is_some_and(|t| t.track && !controlled.contains(&t.indices[0]))
+					{
+						v.target = None;
+						v.flight = None;
+					}
+					v.selected = controlled;
+				} else {
+					v.selected = selected;
+				}
 				v.displaced.clear();
 				v.painted.clear();
 				v.dirty = hover.is_some() || !v.selected.is_empty();
@@ -313,11 +400,15 @@ impl Viewport {
 			model,
 			node: ModelNode::new(),
 			look: Arc::default(),
-			camera: home,
+			camera: if scene.constellation.is_some() && layout.is_some() && !reduced {
+				home.opening()
+			} else {
+				home
+			},
 			home,
 			moved: false,
 			drag: None,
-			kinetics: scene.motion.map(|_| Box::default()),
+			kinetics: (scene.motion.is_some() || scene.constellation.is_some()).then(Box::default),
 			scene,
 			layout,
 			hover: None,

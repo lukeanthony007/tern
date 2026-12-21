@@ -376,6 +376,19 @@ fn rule(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, _pass: Pass) {
 
 /// Applies `col`/`row` props.
 fn flex(ui: &mut Document, el: NodeId, p: Props<'_>) {
+	let layer = match p.str("spatialLayer") {
+		Some(name @ ("stage" | "tools" | "summary" | "inspector")) => name,
+		_ => "",
+	};
+	if !layer.is_empty()
+		|| ui
+			.node(el)
+			.classes
+			.iter()
+			.any(|c| c.text().starts_with("sf-layer-"))
+	{
+		swap_class(ui, el, "sf-layer-", layer);
+	}
 	swap_class(ui, el, "gap-", p.str("gap").unwrap_or("none"));
 	match p.str("align") {
 		Some(a @ ("start" | "center" | "end" | "baseline" | "stretch")) => {

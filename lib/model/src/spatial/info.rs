@@ -101,10 +101,11 @@ struct Overlay {
 
 #[derive(Default)]
 struct Row {
-	nodes:  Option<[NodeId; 3]>,
-	key:    Option<(bool, usize, bool)>,
-	text:   String,
-	detail: String,
+	focused: bool,
+	nodes:   Option<[NodeId; 3]>,
+	key:     Option<(bool, usize, bool)>,
+	text:    String,
+	detail:  String,
 }
 
 fn child(doc: &mut Document, parent: NodeId, class: &str) -> NodeId {
@@ -208,6 +209,7 @@ impl Viewport {
 				overlay.labels.push(Row::default());
 			}
 			let row = &mut overlay.labels[used];
+			row.focused = !link && (v.hover == Some(i) || v.selected.contains(&i));
 			used += 1;
 			if row.key != Some((link, i, detail)) {
 				row.key = Some((link, i, detail));
@@ -223,8 +225,8 @@ impl Viewport {
 				}
 			}
 		}
-		drop(v);
 		let mut rows = overlay.labels.iter_mut();
+		drop(v);
 		for item in placed {
 			let root = if let Kind::Anchor(i) = item.kind {
 				overlay.slots[i]
@@ -238,6 +240,7 @@ impl Viewport {
 				doc.set_frame_text(detail, &row.detail);
 				doc.toggle_class(detail, "spatial-hidden", row.detail.is_empty());
 				doc.toggle_class(root, "spatial-link", matches!(item.kind, Kind::Link(_)));
+				doc.toggle_class(root, "spatial-focus", row.focused);
 				root
 			};
 			doc.remove_class(root, "spatial-hidden");

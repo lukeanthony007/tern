@@ -88,8 +88,12 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		cx.on_action::<Interaction>(el, move |st, _, action| {
 			let (act, value) = match action {
 				Interaction::Hover(item) => ("spatial.hover", json!({ "item":item })),
-				Interaction::Select(item, selected) => {
-					("spatial.select", json!({ "item":item,"selected":selected }))
+				Interaction::Select(item, selected, additive) => {
+					let mut data = json!({ "item":item,"selected":selected });
+					if *additive {
+						data["additive"] = Value::Bool(true);
+					}
+					("spatial.select", data)
 				},
 				Interaction::Focus(item, selected) => {
 					("spatial.focus", json!({ "item":item,"selected":selected }))
@@ -314,6 +318,7 @@ fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>, childre
 	use stencil_model::spatial::Viewport;
 	use stencil_ui::css::Property;
 
+	ui.toggle_class(el, "sf-constellation", p.get("constellation").is_some_and(|v| !v.is_null()));
 	let drawn = m.state::<Drawn>();
 	let stage = match drawn {
 		Drawn::Spatial(stage) if ui.contains(*stage) => *stage,
@@ -452,6 +457,7 @@ fn spatial_camera(
 			"kind" | "seq" => {},
 			"duration" => duration = v.as_f64()?,
 			"points" if kind == "frame" => {},
+			"point" if kind == "track" => {},
 			"padding" if kind == "frame" => padding = v.as_f64()?,
 			"follow" if kind == "frame" => follow = v.as_bool()?,
 			_ => return None,
@@ -473,6 +479,11 @@ fn spatial_camera(
 				points.push(id.to_owned());
 			}
 			CameraAction::Frame { points, padding: padding as f32, follow }
+		},
+		"track" => {
+			let point = cue.str("point")?;
+			named.get(point)?;
+			CameraAction::Track { point: point.to_owned() }
 		},
 		"back" => CameraAction::Back,
 		"home" => CameraAction::Home,
@@ -693,7 +704,8 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	let mut named = std::collections::HashMap::new();
 	if !clouds.is_empty()
 		|| selection.is_some()
-		|| camera.is_some_and(|v| v.get("kind").and_then(Value::as_str) == Some("frame"))
+		|| camera
+			.is_some_and(|v| matches!(v.get("kind").and_then(Value::as_str), Some("frame" | "track")))
 	{
 		named.reserve(ids.len());
 		for (index, id) in ids.iter().enumerate() {
@@ -752,6 +764,46 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		Some(value) => Some(spatial_camera(value, named)?),
 		None => None,
 	};
+	let constellation = if let Some(value) = p.get("constellation").filter(|v| !v.is_null()) {
+		use stencil_model::spatial::{Constellation, Spring};
+		let data = Props(value.as_object()?);
+		let charges = data.get("charges")?.as_array()?;
+		let springs = data.get("springs")?.as_array()?;
+		let stars = data.get("stars")?.as_f64()?;
+		if data.0.len() != 4
+			|| !fields.is_empty()
+			|| charges.len() != points.len()
+			|| springs.len() != lines.len()
+			|| !(0.0..=4096.0).contains(&stars)
+			|| stars.fract() != 0.0
+		{
+			return None;
+		}
+		let config = Constellation {
+			charges: charges
+				.iter()
+				.map(|v| Some(v.as_f64()? as f32))
+				.collect::<Option<_>>()?,
+			springs: springs
+				.iter()
+				.map(|v| {
+					let s = v.as_object()?;
+					if s.len() != 2 {
+						return None;
+					}
+					Some(Spring {
+						distance: s.get("distance")?.as_f64()? as f32,
+						strength: s.get("strength")?.as_f64()? as f32,
+					})
+				})
+				.collect::<Option<_>>()?,
+			range:   data.get("range")?.as_f64()? as f32,
+			stars:   stars as usize,
+		};
+		Some(config.valid(points.len(), lines.len()).then_some(config)?)
+	} else {
+		None
+	};
 	Some(stencil_model::spatial::Scene {
 		points: vertices,
 		segments,
@@ -765,6 +817,7 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		camera,
 		selection,
 		pass_keys: p.flag("passKeys"),
+		constellation,
 	})
 }
 
@@ -2623,6 +2676,40 @@ mod tests {
 		data["points"][0]["id"] = json!("hub");
 		data["simulation"] = Value::Null;
 		assert!(parse(&data).is_none(), "mass needs a simulation");
+	}
+
+	#[test]
+	fn spatial_constellation_binds_ordered_forces_and_track_target() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		let mut data = json!({
+			"points":[{"id":"a","x":0,"y":0,"z":0,"radius":1,"color":"#abc"},{"id":"b","x":3,"y":0,"z":0,"radius":1,"color":"#def"}],
+			"segments":[{"from":0,"to":1,"color":"#abcdef"}],
+			"simulation":{},
+			"constellation":{"charges":[-10,-20],"springs":[{"distance":16,"strength":0.3}],"range":320,"stars":1800},
+			"camera":{"kind":"track","point":"b","seq":1}
+		});
+		let c = parse(&data).unwrap().constellation.unwrap();
+		assert_eq!(c.springs[0].strength, 0.3);
+		assert_eq!(c.charges, [-10., -20.]);
+		data["camera"]["point"] = json!("missing");
+		assert!(parse(&data).is_none());
+		data["camera"] = Value::Null;
+		for (key, value) in [
+			("stars", json!(1.1)),
+			("stars", json!(4097)),
+			("range", json!(0)),
+			("charges", json!([-4])),
+			("charges", json!([1, -2])),
+			("springs", json!([])),
+			("springs", json!([{"strength":-1,"distance":0}])),
+		] {
+			let mut invalid = data.clone();
+			invalid["constellation"][key] = value;
+			assert!(parse(&invalid).is_none());
+		}
 	}
 
 	#[test]

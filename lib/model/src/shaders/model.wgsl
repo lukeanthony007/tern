@@ -269,6 +269,14 @@ fn vs_star(v: VertexIn, @builtin(vertex_index) corner: u32) -> StarOut {
 	let c = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
 	let center = u.clip * vec4<f32>(p.position, 1.0);
 	let projection = length(vec3<f32>(u.clip[0].y, u.clip[1].y, u.clip[2].y));
+	// A sky vertex is a direction, not a point. Rotate it without translation
+	// and put it just inside the far plane regardless of the graph's bounds.
+	if v.uv.x < 0.0 {
+		let ray = u.clip * vec4<f32>(v.position, 0.0);
+		let at = ray.xy + c * (1.5 * u.point * ray.w) / max(u.size, vec2<f32>(1.0));
+		let sky = vec4<f32>(at, ray.w * 0.99999, ray.w);
+		return StarOut(select(HIDDEN, sky, ray.w > 0.0), c, v.color, 0.0, 0.0, 0.0);
+	}
 	// A negative core carries the cloud's fill limit in CSS px. Its radius
 	// describes the whole volume, not the smaller body of a star.
 	let cloud = v.uv1.x < 0.0;
@@ -287,6 +295,9 @@ fn vs_star(v: VertexIn, @builtin(vertex_index) corner: u32) -> StarOut {
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
 	let r2 = dot(in.uv, in.uv);
+	if in.falloff == 0.0 {
+		return vec4<f32>(in.color.rgb * in.color.a, in.color.a);
+	}
 	if in.core < 0.0 {
 		// Projecting an isotropic Gaussian along the view ray preserves its
 		// radial profile. Taper the finite support without a visible rim.
@@ -923,6 +934,12 @@ fn fs_lit(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
 @fragment
 fn fs_lit_coverage(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
 	return shade(in, front, true);
+}
+
+@fragment
+fn fs_beam(in: VertexOut) -> @location(0) vec4<f32> {
+	let light = in.color.rgb * in.color.a;
+	return vec4<f32>(light, max(light.r, max(light.g, light.b)));
 }
 
 // Lines and points: albedo (diffuse map, opacity map, vertex colors) as is.

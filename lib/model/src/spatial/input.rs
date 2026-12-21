@@ -1,4 +1,4 @@
-//! Pointer capture owns one gesture from press to release. Picking uses
+//! Pointer capture owns a drag from press to release. Picking uses
 //! pane-local pixels, never the window origin or the device scale.
 
 use super::*;
@@ -8,8 +8,9 @@ use super::*;
 pub enum Interaction {
 	/// Entered a marker or left it for empty space.
 	Hover(Option<String>),
-	/// The clicked marker and the entire new selection.
-	Select(Option<String>, Vec<String>),
+	/// The clicked marker, the entire new selection and whether this was a
+	/// toggle.
+	Select(Option<String>, Vec<String>, bool),
 	/// The marker's new world coordinates.
 	Move(String, Vec3),
 	/// The selected ids and their new common pin state.
@@ -26,6 +27,7 @@ pub enum Interaction {
 pub(super) enum Gesture {
 	Pan,
 	Orbit,
+	Zoom,
 	Marker(usize, Vec3),
 }
 
@@ -36,7 +38,20 @@ pub(super) struct Drag {
 	last:    Vec2,
 	moved:   bool,
 	toggle:  bool,
-	button:  PointerButton,
+	buttons: u8,
+}
+
+const PAN: u8 = 1;
+const TURN: u8 = 2;
+const DOLLY: u8 = 4;
+
+fn button_mask(button: PointerButton) -> u8 {
+	match button {
+		PointerButton::Primary => PAN,
+		PointerButton::Secondary => TURN,
+		PointerButton::Auxiliary => DOLLY,
+		_ => 0,
+	}
 }
 
 impl Drag {
@@ -90,7 +105,15 @@ impl Viewport {
 			}
 		}
 		self.dirty = true;
-		Some(Interaction::Select(hit.and_then(|i| self.scene.ids[i].clone()), self.names()))
+		if self
+			.target
+			.as_ref()
+			.is_some_and(|t| t.track && !self.selected.contains(&t.indices[0]))
+		{
+			self.target = None;
+			self.flight = None;
+		}
+		Some(Interaction::Select(hit.and_then(|i| self.scene.ids[i].clone()), self.names(), toggle))
 	}
 
 	fn frame(&mut self, hit: Option<usize>, now: f64, reduced: bool) -> Interaction {
@@ -104,10 +127,14 @@ impl Viewport {
 			.iter()
 			.filter_map(|&i| self.scene.ids[i].clone())
 			.collect();
-		if self.target.as_ref().is_some_and(|t| t.indices == indices) {
+		if self
+			.target
+			.as_ref()
+			.is_some_and(|t| !t.track && t.indices == indices)
+		{
 			return Interaction::Refocus(item, names);
 		}
-		let target = travel::Target { indices, padding: 1.0, follow: false };
+		let target = travel::Target { indices, padding: 1.0, follow: false, track: false };
 		self.direct(travel::Command::Frame(target, 320.0), now, reduced);
 		Interaction::Focus(item, names)
 	}
@@ -143,13 +170,19 @@ impl Viewport {
 		let mut reset = false;
 		match ev.kind {
 			E::PointerDown => {
-				if self.drag.is_some() {
+				if let Some(drag) = self.drag.as_mut() {
+					if self.scene.constellation.is_some() && drag.marker().is_none() {
+						drag.buttons |= button_mask(ev.button);
+						drag.last = at;
+					}
 					return None;
 				}
 				if let Some(k) = &mut self.kinetics {
 					k.begin(at, ev.time);
 				}
-				let gesture = if ev.button == PointerButton::Secondary || ev.mods.shift {
+				let gesture = if ev.button == PointerButton::Auxiliary {
+					Gesture::Zoom
+				} else if ev.button == PointerButton::Secondary || ev.mods.shift {
 					Gesture::Orbit
 				} else if let Some(i) = self.pick(at, size) {
 					Gesture::Marker(i, self.scene.points[i].position)
@@ -162,7 +195,7 @@ impl Viewport {
 					last: at,
 					moved: false,
 					toggle: ev.mods.primary || ev.mods.secondary,
-					button: ev.button,
+					buttons: button_mask(ev.button),
 				});
 				return None;
 			},
@@ -180,9 +213,41 @@ impl Viewport {
 				pan = at - drag.last;
 				drag.last = at;
 				self.flight = None;
-				self.target = None;
+				if self.scene.constellation.is_some() && drag.marker().is_none() {
+					let buttons = drag.buttons;
+					let shift_turn = matches!(drag.gesture, Gesture::Orbit) && ev.mods.shift;
+					let panning = buttons & PAN != 0 && !shift_turn;
+					if panning || !self.target.as_ref().is_some_and(|t| t.track) {
+						self.target = None;
+					}
+					self.moved = true;
+					let camera = if !reduced
+						&& self.scene.motion.is_none()
+						&& let Some(k) = &mut self.kinetics
+					{
+						k.destination(self.camera, ev.time)
+					} else {
+						&mut self.camera
+					};
+					if panning {
+						camera.pan(pan, size);
+					}
+					if buttons & TURN != 0 || shift_turn {
+						camera.orbit(
+							pan * (std::f32::consts::TAU
+								/ (size.y.max(1.) * stencil_mesh::orbit::RADIANS_PER_PX)),
+						);
+					}
+					if buttons & DOLLY != 0 {
+						camera.zoom((-pan.y * 0.005).exp().clamp(0.1, 10.0), size * 0.5, size);
+					}
+					return self.hover(None);
+				}
 				match drag.gesture {
 					Gesture::Marker(i, start) => {
+						if !self.target.as_ref().is_some_and(|t| t.track) {
+							self.target = None;
+						}
 						let delta = at - drag.start;
 						if let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
 							&& m.elasticity > 0.0
@@ -198,15 +263,21 @@ impl Viewport {
 						return self.hover(Some(i));
 					},
 					Gesture::Orbit => orbit = true,
+					Gesture::Zoom => {
+						zoom = (pan.y * 0.01).exp().clamp(0.1, 10.0);
+						pan = Vec2::ZERO;
+						anchor = size * 0.5;
+					},
 					Gesture::Pan => {},
 				}
 			},
 			E::PointerUp => {
-				let drag = self.drag?;
-				if ev.button != drag.button {
+				let drag = self.drag.as_mut()?;
+				drag.buttons &= !button_mask(ev.button);
+				if drag.buttons != 0 {
 					return None;
 				}
-				self.drag = None;
+				let drag = self.drag.take()?;
 				match drag.gesture {
 					Gesture::Marker(i, origin) if drag.moved => {
 						if let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion) {
@@ -227,7 +298,7 @@ impl Viewport {
 						} else if let Some(layout) = &mut self.layout {
 							layout.wake();
 						}
-						self.home = Camera::fit(&self.scene.points);
+						self.home = Camera::for_scene(&self.scene);
 						self.camera.update_bounds(self.home);
 						self.moved = true;
 						return Some(Interaction::Move(
@@ -240,6 +311,7 @@ impl Viewport {
 					_ => {
 						if drag.moved
 							&& !reduced
+							&& !matches!(drag.gesture, Gesture::Zoom)
 							&& let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
 							&& m.inertia > 0.0
 						{
@@ -262,24 +334,40 @@ impl Viewport {
 			},
 			E::PointerLeave => return self.hover(None),
 			E::Wheel => {
-				zoom = (-ev.delta.y * 0.002).exp().clamp(0.1, 10.0);
+				let rate = if self.scene.constellation.is_some() {
+					0.0015
+				} else {
+					0.002
+				};
+				zoom = (-ev.delta.y * rate).exp().clamp(0.1, 10.0);
 				if !ev.precise
 					&& !reduced
 					&& let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion)
 					&& m.inertia > 0.0
 				{
 					self.flight = None;
-					self.target = None;
+					if !self.target.as_ref().is_some_and(|t| t.track) {
+						self.target = None;
+					}
 					self.moved = true;
-					k.wheel(&mut self.camera, zoom, at, size, ev.time, m.inertia);
+					let anchor = if self.target.as_ref().is_some_and(|t| t.track) {
+						size * 0.5
+					} else {
+						at
+					};
+					k.wheel(&mut self.camera, zoom, anchor, size, ev.time, m.inertia);
 					return self.hover(None);
 				}
-				if let Some(k) = &mut self.kinetics {
+				if self.scene.motion.is_some()
+					&& let Some(k) = &mut self.kinetics
+				{
 					k.interrupt();
 				}
 			},
 			E::Magnify => {
-				if let Some(k) = &mut self.kinetics {
+				if self.scene.motion.is_some()
+					&& let Some(k) = &mut self.kinetics
+				{
 					k.interrupt();
 				}
 				zoom = ev.scale;
@@ -289,6 +377,10 @@ impl Viewport {
 					k.interrupt();
 				}
 				if let Some(i) = self.pick(at, size) {
+					if self.scene.constellation.is_some() {
+						let id = self.scene.ids[i].clone();
+						return Some(Interaction::Refocus(id.clone(), id.into_iter().collect()));
+					}
 					return Some(self.frame(Some(i), ev.time, reduced));
 				}
 				reset = true;
@@ -331,18 +423,34 @@ impl Viewport {
 			_ => return None,
 		}
 		self.flight = None;
-		self.target = None;
+		let tracking = self.target.as_ref().is_some_and(|t| t.track);
+		if !tracking || (zoom == 1.0 && !orbit && pan != Vec2::ZERO) {
+			self.target = None;
+		}
+		if tracking && zoom != 1.0 {
+			anchor = size * 0.5;
+		}
 		if reset {
 			self.direct(travel::Command::Home(0.0), ev.time, reduced);
 			return (!self.scene.ids.is_empty()).then_some(Interaction::Home);
 		}
 		self.moved = true;
-		if zoom != 1.0 {
-			self.camera.zoom(zoom.clamp(0.1, 10.0), anchor, size);
-		} else if orbit {
-			self.camera.orbit(pan);
+		let camera = if !reduced
+			&& self.scene.constellation.is_some()
+			&& self.scene.motion.is_none()
+			&& matches!(ev.kind, E::Wheel | E::Magnify)
+			&& let Some(k) = &mut self.kinetics
+		{
+			k.destination(self.camera, ev.time)
 		} else {
-			self.camera.pan(pan, size);
+			&mut self.camera
+		};
+		if zoom != 1.0 {
+			camera.zoom(zoom.clamp(0.1, 10.0), anchor, size);
+		} else if orbit {
+			camera.orbit(pan);
+		} else {
+			camera.pan(pan, size);
 		}
 		self.hover(None)
 	}
@@ -362,7 +470,8 @@ impl Viewport {
 			return;
 		}
 		if capture
-			&& matches!(ev.kind, E::Wheel | E::Magnify | E::KeyDown)
+			&& (ev.kind == E::KeyDown
+				|| (v.scene.constellation.is_none() && matches!(ev.kind, E::Wheel | E::Magnify)))
 			&& ev.key != Some(Key::Escape)
 		{
 			ev.prevent();
@@ -372,7 +481,10 @@ impl Viewport {
 		let passive = matches!(ev.kind, E::PointerMove | E::PointerLeave) && !capture;
 		match ev.kind {
 			E::PointerDown
-				if matches!(ev.button, PointerButton::Primary | PointerButton::Secondary) => {},
+				if matches!(
+					ev.button,
+					PointerButton::Primary | PointerButton::Secondary | PointerButton::Auxiliary
+				) => {},
 			E::PointerMove | E::PointerLeave if capture || !v.scene.ids.is_empty() => {},
 			E::PointerUp | E::PointerCancel | E::LostPointerCapture if capture => {},
 			E::Wheel if !ev.mods.primary && ev.delta.y != 0.0 => {},
@@ -520,6 +632,178 @@ mod tests {
 		v.position(0, Vec3::ZERO);
 		v.step(700., false);
 		assert_eq!(v.camera, manual);
+	}
+
+	#[test]
+	fn tracking_moves_only_target_and_preserves_manual_orbit_and_zoom() {
+		let (mut doc, el) = mount();
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let size = Vec2::new(400.0, 300.0);
+		v.camera.orbit(Vec2::new(65.0, -30.0));
+		v.camera.zoom(1.7, size * 0.5, size);
+		let before = v.camera;
+		let command = CameraCue {
+			seq:      1,
+			duration: 400.0,
+			action:   CameraAction::Track { point: "right".into() },
+		};
+		let named = HashMap::from([("right", 2)]);
+		v.direct(command.resolve(&named).unwrap(), 0.0, false);
+		v.step(200.0, false);
+		assert!((v.camera.zoom_ratio() - before.zoom_ratio()).abs() < 1e-5);
+		v.step(400.0, false);
+		assert_eq!(v.camera, before.tracked(v.scene.points[2].position));
+		let mut wheel = Event::new(EventKind::Wheel, el);
+		wheel.delta.y = -100.0;
+		wheel.precise = true;
+		v.handle(&wheel, Vec2::new(20.0, 30.0), size, false);
+		assert!(v.target.as_ref().unwrap().track);
+		let zoomed = v.camera;
+		let mut expected = before;
+		expected.zoom((0.2_f32).exp(), size * 0.5, size);
+		assert_eq!(zoomed, expected.tracked(v.scene.points[2].position));
+		let mut key = Event::new(EventKind::KeyDown, el);
+		key.key = Some(Key::Left);
+		key.mods.shift = true;
+		v.handle(&key, Vec2::ZERO, size, false);
+		assert!(v.target.as_ref().unwrap().track);
+		let turned = v.camera;
+		v.position(2, Vec3::new(2.0, 3.0, 1.0));
+		v.step(450.0, false);
+		assert_eq!(v.camera, turned.tracked(v.scene.points[2].position));
+		key.mods.shift = false;
+		v.handle(&key, Vec2::ZERO, size, false);
+		assert!(v.target.is_none());
+		let panned = v.camera;
+		v.position(2, Vec3::ZERO);
+		v.step(500.0, false);
+		assert_eq!(v.camera, panned);
+	}
+
+	#[test]
+	fn constellation_evidence_does_not_frame_or_duplicate_history() {
+		let (mut doc, el) = mount();
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		v.scene.constellation = Some(Constellation {
+			charges: vec![-30.0; 3],
+			springs: vec![Spring { distance: 1.0, strength: 1.0 }],
+			range:   10.0,
+			stars:   0,
+		});
+		let before = v.camera;
+		for now in [0.0, 10.0] {
+			let mut event = Event::new(EventKind::DblClick, el);
+			event.time = now;
+			let size = Vec2::new(400.0, 300.0);
+			let at = v.camera.screen(v.scene.points[2].position, size).unwrap().0;
+			assert_eq!(
+				v.handle(&event, at, size, false),
+				Some(Interaction::Refocus(Some("right".into()), vec!["right".into()]))
+			);
+			assert_eq!(v.camera, before);
+			assert!(v.history.is_empty());
+			assert!(v.flight.is_none());
+		}
+		v.selected.insert(2);
+		let mut key = Event::new(EventKind::KeyDown, el);
+		key.key = Some(Key::Char('f'));
+		assert!(matches!(
+			v.handle(&key, Vec2::ZERO, Vec2::new(400.0, 300.0), false),
+			Some(Interaction::Focus(..))
+		));
+		assert!(v.flight.is_some());
+		assert_eq!(v.history.len(), 1);
+	}
+
+	#[test]
+	fn constellation_combines_buttons_and_eases_without_losing_wheel_steps() {
+		let (mut doc, el) = mount();
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		v.scene.constellation = Some(Constellation {
+			charges: vec![-30.; 3],
+			springs: vec![Spring { distance: 16., strength: 1. }],
+			range:   100.,
+			stars:   0,
+		});
+		v.kinetics = Some(Box::default());
+		let size = Vec2::new(400., 300.);
+		let at = size * 0.5;
+		let delta = Vec2::new(12., -8.);
+		let before = v.camera;
+		let mut e = Event::new(EventKind::PointerDown, el);
+		for button in [PointerButton::Secondary, PointerButton::Auxiliary] {
+			e.button = button;
+			v.handle(&e, at, size, false);
+		}
+		e.kind = EventKind::PointerMove;
+		v.handle(&e, at + delta, size, false);
+		e.kind = EventKind::PointerUp;
+		v.handle(&e, at + delta, size, false);
+		assert!(v.drag.is_some());
+		e.button = PointerButton::Secondary;
+		v.handle(&e, at + delta, size, false);
+		assert!(v.drag.is_none());
+		e.kind = EventKind::Wheel;
+		e.delta.y = -100.;
+		for _ in 0..2 {
+			v.handle(&e, at, size, false);
+		}
+		assert!(v.step(16., false));
+		assert_ne!(before, v.camera);
+		assert!(!v.step(710., false));
+		let mut expected = before;
+		expected
+			.orbit(delta * (std::f32::consts::TAU / (size.y * stencil_mesh::orbit::RADIANS_PER_PX)));
+		for factor in [0.04_f32, 0.15, 0.15] {
+			expected.zoom(factor.exp(), at, size);
+		}
+		assert_eq!(v.camera, expected);
+	}
+
+	#[test]
+	fn middle_drag_zooms_without_panning() {
+		let (mut doc, el) = mount();
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let size = Vec2::new(400.0, 300.0);
+		let before = v.camera;
+		let mut event = Event::new(EventKind::PointerDown, el);
+		event.button = PointerButton::Auxiliary;
+		v.handle(&event, size * 0.5, size, false);
+		event.kind = EventKind::PointerMove;
+		v.handle(&event, size * 0.5 + Vec2::new(10.0, 20.0), size, false);
+		let mut expected = before;
+		expected.zoom((0.2_f32).exp(), size * 0.5, size);
+		assert_eq!(v.camera, expected);
+		event.kind = EventKind::PointerUp;
+		v.handle(&event, size * 0.5 + Vec2::new(10.0, 20.0), size, false);
+		assert!(v.drag.is_none());
+	}
+
+	#[test]
+	fn tracking_pauses_during_drag_and_additive_pick_keeps_pose() {
+		let (mut doc, el) = mount();
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let size = Vec2::new(400.0, 300.0);
+		let target = travel::Target { indices: vec![2], padding: 1.0, follow: true, track: true };
+		v.direct(travel::Command::Frame(target, 0.0), 0.0, false);
+		let before = v.camera;
+		v.selected.insert(2);
+		assert!(matches!(v.select(Some(0), true), Some(Interaction::Select(_, _, true))));
+		assert_eq!(v.camera, before);
+		let mut event = Event::new(EventKind::PointerDown, el);
+		event.button = PointerButton::Secondary;
+		v.handle(&event, size * 0.5, size, false);
+		v.position(2, Vec3::new(3.0, 1.0, 0.0));
+		v.step(100.0, false);
+		assert_eq!(v.camera, before);
+		event.kind = EventKind::PointerMove;
+		v.handle(&event, size * 0.5 + Vec2::new(20.0, 10.0), size, false);
+		assert!(v.target.as_ref().unwrap().track);
+		let orbited = v.camera;
+		event.kind = EventKind::PointerUp;
+		v.handle(&event, size * 0.5 + Vec2::new(20.0, 10.0), size, false);
+		v.step(120.0, false);
+		assert_eq!(v.camera, orbited.tracked(v.scene.points[2].position));
 	}
 
 	#[test]

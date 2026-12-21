@@ -917,7 +917,8 @@ fn hello_is_answered_only_when_enabled_and_for_version_one() {
 			"chart-spatial-motion",
 			"chart-spatial-fields",
 			"chart-spatial-atmosphere",
-			"chart-spatial-camera"
+			"chart-spatial-camera",
+			"chart-spatial-constellation"
 		])
 	);
 	let kinds = reply["kinds"].as_array().expect("the kinds");

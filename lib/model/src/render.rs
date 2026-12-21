@@ -298,7 +298,7 @@ enum Cull {
 
 /// Every pipeline, in [`ModelPipes::index`] order: triangles per pass and
 /// cull, then lines and points opaque and blending, then additive stars.
-const PIPELINES: [(Topology, Pass, Cull); 14] = [
+const PIPELINES: [(Topology, Pass, Cull); 15] = [
 	(Topology::Triangles, Pass::Opaque, Cull::None),
 	(Topology::Triangles, Pass::Opaque, Cull::Back),
 	(Topology::Triangles, Pass::Opaque, Cull::Front),
@@ -313,6 +313,7 @@ const PIPELINES: [(Topology, Pass, Cull); 14] = [
 	(Topology::Points, Pass::Opaque, Cull::None),
 	(Topology::Points, Pass::Blend, Cull::None),
 	(Topology::Stars, Pass::Blend, Cull::None),
+	(Topology::Beams, Pass::Blend, Cull::None),
 ];
 
 /// The sampler index of a map's wrap along one axis.
@@ -446,6 +447,7 @@ impl ModelPipes {
 					},
 				),
 				Topology::Lines => (gpu::Topology::Lines, Step::Vertex, "vs_mesh", "fs_unlit"),
+				Topology::Beams => (gpu::Topology::Lines, Step::Vertex, "vs_mesh", "fs_beam"),
 				Topology::Points => {
 					(gpu::Topology::TriangleStrip, Step::Instance, "vs_point", "fs_unlit")
 				},
@@ -480,7 +482,7 @@ impl ModelPipes {
 					Cull::Front => gpu::Cull::Front,
 				},
 				format: TARGET_FORMAT,
-				blend: Some(if spec.0 == Topology::Stars {
+				blend: Some(if matches!(spec.0, Topology::Stars | Topology::Beams) {
 					Blend::both([gpu::Factor::One, gpu::Factor::One])
 				} else {
 					Blend::OVER
@@ -538,6 +540,7 @@ impl ModelPipes {
 			Topology::Lines => 9 + blend,
 			Topology::Points => 11 + blend,
 			Topology::Stars => 13,
+			Topology::Beams => 14,
 		}
 	}
 }

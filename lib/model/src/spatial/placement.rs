@@ -80,6 +80,7 @@ impl Viewport {
 		Frame {
 			camera: &self.camera,
 			points: &self.scene.points,
+			constellation: self.scene.constellation.is_some(),
 			segments: &self.scene.segments,
 			info: &self.scene.info,
 			hover: self.hover,
@@ -94,18 +95,19 @@ impl Viewport {
 
 /// One placement: the scene as seen, in CSS px.
 struct Frame<'a> {
-	camera:    &'a Camera,
-	points:    &'a [Point],
-	segments:  &'a [Segment],
-	info:      &'a Information,
-	hover:     Option<usize>,
-	selected:  &'a BTreeSet<usize>,
+	constellation: bool,
+	camera:        &'a Camera,
+	points:        &'a [Point],
+	segments:      &'a [Segment],
+	info:          &'a Information,
+	hover:         Option<usize>,
+	selected:      &'a BTreeSet<usize>,
 	/// Viewport size, CSS px.
-	view:      Vec2,
+	view:          Vec2,
 	/// Px per CSS px.
-	scale:     f32,
+	scale:         f32,
 	/// Built on the first occlusion test.
-	occluders: OnceCell<Occluders>,
+	occluders:     OnceCell<Occluders>,
 }
 
 impl Frame<'_> {
@@ -168,14 +170,40 @@ impl Frame<'_> {
 				break;
 			}
 			if let (Some(m), Some(Some(label))) = (m, self.info.labels.get(i)) {
-				board.label(i, label, m, true);
+				board.label(i, label, m, !self.constellation);
 			}
 		}
-		self.links(&mut board);
+		if !self.constellation {
+			self.links(&mut board);
+		}
 		for (k, a) in later {
 			self.anchor(&mut board, k, a);
 		}
-		self.overview(&mut board, zoom);
+		if let Some(h) = self.hover.filter(|_| self.constellation) {
+			let mut seen = BTreeSet::new();
+			for segment in self.segments {
+				let [a, b] = segment.ends.map(|e| e as usize);
+				let i = if h == a {
+					b
+				} else if h == b {
+					a
+				} else {
+					continue;
+				};
+				if !self.active(i)
+					&& let Some(Some(label)) = self.info.labels.get(i)
+					&& let Some(m) = self.shown(i)
+					&& seen.insert(i)
+				{
+					board.label(i, label, &m, false);
+					if seen.len() == 24 {
+						break;
+					}
+				}
+			}
+		} else {
+			self.overview(&mut board, zoom);
+		}
 		board.placed
 	}
 
@@ -297,7 +325,12 @@ impl Frame<'_> {
 				return;
 			}
 			if !self.hidden(i, &m) {
-				board.label(i, label, &m, zoom >= DETAIL_ZOOM.max(label.min_zoom * 2.0));
+				board.label(
+					i,
+					label,
+					&m,
+					!self.constellation && zoom >= DETAIL_ZOOM.max(label.min_zoom * 2.0),
+				);
 			}
 		}
 	}
@@ -606,6 +639,7 @@ mod tests {
 				hover: self.hover,
 				selected: &self.selected,
 				view: VIEW,
+				constellation: false,
 				scale,
 				occluders: OnceCell::new(),
 			}

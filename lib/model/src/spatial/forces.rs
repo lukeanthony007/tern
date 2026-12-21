@@ -9,6 +9,8 @@ use stencil_math::Vec3;
 
 use super::{Point, Segment, Simulation};
 
+mod constellation;
+
 /// Barnes-Hut opening ratio: a cell acts as one mass once its size is below
 /// this fraction of the gap between it and the body.
 const THETA: f32 = 1.0;
@@ -78,17 +80,19 @@ impl Cell {
 
 /// Scratch for the solver, sized once and reused every tick.
 pub(super) struct Forces {
-	pub fields: super::fields::Fields,
+	pub fields:        super::fields::Fields,
 	/// Velocity change per body this tick, in spacing units.
-	push:       Vec<Vec3>,
-	degree:     Vec<f32>,
+	push:              Vec<Vec3>,
+	degree:            Vec<f32>,
 	/// Per cluster: summed positions, then their mean.
-	centers:    Vec<Vec3>,
-	members:    Vec<f32>,
-	cells:      Vec<Cell>,
+	centers:           Vec<Vec3>,
+	members:           Vec<f32>,
+	cells:             Vec<Cell>,
 	/// Next body in the same leaf.
-	next:       Vec<u32>,
-	stack:      Vec<u32>,
+	next:              Vec<u32>,
+	stack:             Vec<u32>,
+	/// D3's deterministic LCG, used only for constellation jiggle.
+	pub(super) random: u32,
 }
 
 impl Forces {
@@ -102,6 +106,7 @@ impl Forces {
 			cells:   Vec::with_capacity(count * 2 + 1),
 			next:    Vec::with_capacity(count),
 			stack:   Vec::with_capacity(8 * usize::from(DEPTH) + 1),
+			random:  1,
 		}
 	}
 

@@ -62,6 +62,8 @@ pub enum Topology {
 	Triangles,
 	/// Every two indices are a 1 device px line segment.
 	Lines,
+	/// A pair of vertices emits a hairline of additive light.
+	Beams,
 	/// Every index is a camera-facing square splat.
 	Points,
 	/// Additive, depth-tested billboards. Each vertex carries world radius
@@ -74,7 +76,7 @@ impl Topology {
 	const fn arity(self) -> usize {
 		match self {
 			Self::Triangles => 3,
-			Self::Lines => 2,
+			Self::Lines | Self::Beams => 2,
 			Self::Points | Self::Stars => 1,
 		}
 	}
@@ -471,7 +473,8 @@ impl Model {
 			}
 			let material = &materials[part.material as usize];
 			let auto = material.alpha == ModelAlpha::Auto;
-			let mut blends = part.topology == Topology::Stars || material_blends(material, &mips);
+			let mut blends = matches!(part.topology, Topology::Stars | Topology::Beams)
+				|| material_blends(material, &mips);
 			let first = kept.len();
 			for prim in indices[start..end].chunks_exact(part.topology.arity()) {
 				if prim.iter().any(|&i| i as usize >= vertices.len()) {

@@ -25,6 +25,8 @@ pub enum CameraAction {
 		/// Continue tracking the markers after arrival.
 		follow:  bool,
 	},
+	/// Follow one marker without changing distance or orientation.
+	Track { point: String },
 	/// Return to the view before the last frame command.
 	Back,
 	/// Clear history and fit the whole scene.
@@ -35,6 +37,7 @@ pub(super) struct Target {
 	pub indices: Vec<usize>,
 	pub padding: f32,
 	pub follow:  bool,
+	pub track:   bool,
 }
 
 impl Target {
@@ -67,6 +70,15 @@ impl CameraCue {
 		Some(match &self.action {
 			CameraAction::Home => Command::Home(self.duration),
 			CameraAction::Back => Command::Back(self.duration),
+			CameraAction::Track { point } => Command::Frame(
+				Target {
+					indices: vec![*named.get(point.as_str())?],
+					padding: 1.0,
+					follow:  true,
+					track:   true,
+				},
+				self.duration,
+			),
 			CameraAction::Frame { points, padding, follow } => {
 				if !(1..=8192).contains(&points.len()) || !(1.0..=12.0).contains(padding) {
 					return None;
@@ -79,7 +91,10 @@ impl CameraCue {
 				if indices.windows(2).any(|pair| pair[0] == pair[1]) {
 					return None;
 				}
-				Command::Frame(Target { indices, padding: *padding, follow: *follow }, self.duration)
+				Command::Frame(
+					Target { indices, padding: *padding, follow: *follow, track: false },
+					self.duration,
+				)
 			},
 		})
 	}
@@ -92,6 +107,12 @@ pub(super) struct Flight {
 	duration: f32,
 }
 
+impl Flight {
+	pub(super) fn opening(from: Camera, to: Camera, start: f64) -> Self {
+		Self { from, to, start, duration: 720.0 }
+	}
+}
+
 impl Viewport {
 	pub(super) fn advance(&mut self, now: f64, reduced: bool) -> bool {
 		let moving = self.simulate(now, reduced);
@@ -99,18 +120,33 @@ impl Viewport {
 	}
 
 	pub(super) fn step(&mut self, now: f64, reduced: bool) -> bool {
+		if self.drag.is_some() && self.target.as_ref().is_some_and(|t| t.track) {
+			return self.kinetic_step(now, reduced);
+		}
 		let goal = self
 			.target
 			.as_ref()
 			.filter(|t| t.follow || self.flight.is_some())
 			.map(|t| {
-				self
-					.camera
-					.framed(&self.scene.points, &t.indices)
-					.padded(t.padding)
+				if t.track {
+					self
+						.camera
+						.tracked(self.scene.points[t.indices[0]].position)
+				} else {
+					self
+						.camera
+						.framed(&self.scene.points, &t.indices)
+						.padded(t.padding)
+				}
 			});
 		let Some(flight) = &self.flight else {
 			if let Some(to) = goal {
+				if let Some(t) = self.target.as_ref().filter(|t| t.track) {
+					let index = t.indices[0];
+					let moving = self.kinetic_step(now, reduced);
+					self.camera = self.camera.tracked(self.scene.points[index].position);
+					return moving;
+				}
 				self.camera = to;
 				return false;
 			}
@@ -124,7 +160,17 @@ impl Viewport {
 			self.flight = None;
 			return false;
 		}
-		self.camera = flight.from.travel(to, elapsed / flight.duration);
+		self.camera = if !self.moved && self.scene.constellation.is_some() {
+			flight
+				.from
+				.interpolate(to, 1.0 - 0.88f32.powf(elapsed * 0.06))
+		} else if self.target.as_ref().is_some_and(|t| t.track) {
+			let t = elapsed / flight.duration;
+			let u = t * t * t * (10.0 + t * (6.0 * t - 15.0));
+			flight.from.interpolate(to, u)
+		} else {
+			flight.from.travel(to, elapsed / flight.duration)
+		};
 		self.camera.update_bounds(self.home);
 		true
 	}
