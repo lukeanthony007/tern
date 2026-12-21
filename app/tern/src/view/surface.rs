@@ -340,7 +340,7 @@ impl Look {
 			settings_window: app.session.settings.program_settings
 				== crate::settings::ProgramSettings::Window,
 			font: f32::from(app.session.settings.font_size),
-			ui_font: f32::from(app.session.settings.ui_size()),
+			ui_font: f32::from(app.session.settings.block_ui_size()),
 			hidden: (!visible).then_some(Hidden::Capture),
 			aside: f32::from(app.session.settings.prefs_width),
 			native_editing: app.session.settings.native_editing,

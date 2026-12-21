@@ -161,7 +161,7 @@ pub fn build(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) 
 		ctl,
 		&stencil_i18n::tr!("prefs.appearance.ui_font_size"),
 		|s| i64::from(s.ui_size()),
-		|s, v| s.ui_font_size = Some(size(v)),
+		|s, v| s.set_ui_size(size(v)),
 		SIZES,
 	);
 	line_height(doc, prefs, model, sec);

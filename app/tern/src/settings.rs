@@ -587,6 +587,8 @@ pub struct Settings {
 	/// popups zoom by ([`Settings::ui_size`]). `None` follows
 	/// [`Settings::font_size`] until a size is set apart from it.
 	pub ui_font_size:            Option<u16>,
+	/// Base size of block controls once the desktop frame is zoomed separately.
+	pub block_ui_font_size:      Option<u16>,
 	/// The grid's font families as typed (Settings › Appearance › Font):
 	/// one name or a comma list, quotes optional; empty uses the built-in
 	/// faces, which always follow as the fallback
@@ -1395,6 +1397,20 @@ impl Settings {
 		self.ui_font_size.unwrap_or(self.font_size)
 	}
 
+	/// Keep native block content at its previous scale when resizing a desktop.
+	pub(crate) fn set_ui_size(&mut self, px: u16) {
+		if matches!(self.surfaces.as_deref(), Some([surfaces::Surface::Desktop { .. }])) {
+			let base = self.ui_size();
+			self.block_ui_font_size.get_or_insert(base);
+		}
+		self.ui_font_size = Some(px.clamp(FONT_RANGE.0, FONT_RANGE.1));
+	}
+
+	/// Base size before a block applies its own magnification.
+	pub(crate) fn block_ui_size(&self) -> u16 {
+		self.block_ui_font_size.unwrap_or_else(|| self.ui_size())
+	}
+
 	/// Sets the terminal's font size alone (Settings › Appearance › Font),
 	/// clamped: an interface that followed it keeps the size it had.
 	pub fn set_font_size(&mut self, px: u16) {
@@ -1700,6 +1716,9 @@ impl Settings {
 			.clamp(CODE_LINE_HEIGHT.0, CODE_LINE_HEIGHT.1);
 		settings.ui_font_size = settings
 			.ui_font_size
+			.map(|px| px.clamp(FONT_RANGE.0, FONT_RANGE.1));
+		settings.block_ui_font_size = settings
+			.block_ui_font_size
 			.map(|px| px.clamp(FONT_RANGE.0, FONT_RANGE.1));
 		settings.font_weight = settings.font_weight.clamp(WEIGHT_RANGE.0, WEIGHT_RANGE.1);
 		settings.cursor.glide = settings.cursor.glide.min(MAX_CURSOR_GLIDE);
@@ -2102,10 +2121,10 @@ pub mod notebook;
 pub mod prompt;
 pub(crate) mod schema;
 mod shell;
-pub mod style;
-pub mod surfaces;
 pub mod side;
 pub mod sqlite;
+pub mod style;
+pub mod surfaces;
 mod theme;
 #[cfg(native)]
 mod ui_state;

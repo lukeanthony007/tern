@@ -1178,7 +1178,7 @@ pub fn sync(app: &mut Tern) {
 		overlay_open(app) || super::find::has_focus(app) || super::keys::sequence_under_way(&app.ui);
 	let away = away(app);
 	let focus = app.session.focus_id();
-	let zoom = super::zoom::factor(app);
+	let zoom = super::zoom::block_factor(app);
 	let Tern { ui, stage, session, automation, .. } = app;
 	let root = stage.root();
 	for i in 0..ui.native_slots().len() {

@@ -80,6 +80,11 @@ pub fn factor(app: &Tern) -> f32 {
 	f32::from(app.session.settings.ui_size()) / f32::from(DEFAULT_FONT)
 }
 
+/// Content remains at its own base scale when only the frame changes.
+pub(super) fn block_factor(app: &Tern) -> f32 {
+	f32::from(app.session.settings.block_ui_size()) / f32::from(DEFAULT_FONT)
+}
+
 pub(in crate::view) fn install(app: &mut Tern) {
 	let html = app.ui.root();
 	app.ui.mount_component::<Zoom>(html, ());
@@ -240,15 +245,51 @@ pub fn step_font(app: &mut Tern, by: Option<i16>) {
 	}
 }
 
+/// Resize the desktop frame without changing any terminal or block size.
+pub(super) fn step_ui(app: &mut Tern, by: Option<i16>) {
+	let current = app.session.settings.ui_size();
+	set_ui(app, by.map_or(DEFAULT_FONT, |step| current.saturating_add_signed(step)));
+}
+
+fn set_ui(app: &mut Tern, px: u16) {
+	let (min, max) = stencil_termview::FONT_RANGE;
+	let px = px.clamp(min, max);
+	if px != app.session.settings.ui_size() {
+		app.session.settings.set_ui_size(px);
+		app.session.save_settings();
+		app.render();
+	}
+}
+
 /// Listens for pinches anywhere in the window.
 pub fn mount(app: &mut Tern) {
 	let body = app.ui.body();
+	// A block consumes its own zoom first. The title bar and sidebars
+	// leave it to the desktop, including precise Ctrl+scroll.
+	app.ui.on_event(body, EventKind::Wheel, |doc, ev| {
+		if ev.is_prevented()
+			|| !ev.mods.primary
+			|| ev.delta.y == 0.0
+			|| !doc.has_class(doc.root(), "tn-desktop")
+		{
+			return;
+		}
+		ev.prevent();
+		let step = if ev.delta.y < 0.0 { 1 } else { -1 };
+		super::defer_tracked(doc, move |app| step_ui(app, Some(step)));
+	});
 	app.ui.on_event(body, EventKind::Magnify, |doc, ev| {
 		// A pinch over a picture in picture resizes it instead.
 		if ev.is_prevented() {
 			return;
 		}
 		let (phase, scale) = (ev.phase, ev.scale);
+		if phase == ScrollPhase::None && doc.has_class(doc.root(), "tn-desktop") && scale != 1.0 {
+			ev.prevent();
+			let step = if scale > 1.0 { 1 } else { -1 };
+			super::defer_tracked(doc, move |app| step_ui(app, Some(step)));
+			return;
+		}
 		if matches!(phase, ScrollPhase::Began | ScrollPhase::Changed) {
 			ev.prevent();
 		}
@@ -264,7 +305,15 @@ fn magnify(app: &mut Tern, phase: ScrollPhase, ev_scale: f32) {
 		return;
 	}
 	let (font, scale) = match phase {
-		ScrollPhase::Began => (app.session.settings.font_size, ev_scale),
+		ScrollPhase::Began => {
+			let settings = &app.session.settings;
+			let size = if app.ui.has_class(app.ui.root(), "tn-desktop") {
+				settings.ui_size()
+			} else {
+				settings.font_size
+			};
+			(size, ev_scale)
+		},
 		ScrollPhase::Changed => match app.zoom.pinch {
 			Some((font, scale)) => (font, scale * ev_scale),
 			None => return,
@@ -277,7 +326,9 @@ fn magnify(app: &mut Tern, phase: ScrollPhase, ev_scale: f32) {
 	};
 	app.zoom.pinch = Some((font, scale));
 	let px = sized(font, scale);
-	if px != app.session.settings.font_size {
+	if app.ui.has_class(app.ui.root(), "tn-desktop") {
+		set_ui(app, px);
+	} else if px != app.session.settings.font_size {
 		app.session.zoom_font(px);
 		app.render();
 	}

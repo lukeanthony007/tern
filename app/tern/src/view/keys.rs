@@ -849,6 +849,9 @@ fn applies_at(app: &Tern, here: &Here, action: &Action) -> bool {
 				&& !super::files::has_focus(app)
 				&& (!key.on_tabs() || super::browser::tabbed(app))
 		},
+		Action::UiUp | Action::UiDown | Action::UiReset => {
+			app.ui.has_class(app.ui.root(), "tn-desktop")
+		},
 		Action::FindStep(_) => file.is_none() && find::is_open(app),
 		Action::Send(_) => grid,
 		Action::Edge(_) => {
@@ -1714,6 +1717,9 @@ pub(super) fn run(app: &mut Tern, action: Action) {
 		},
 		Action::Focus(dir) => commands::focus_dir(app, dir),
 		Action::Resize(dir) => commands::resize(app, dir),
+		Action::UiUp => super::zoom::step_ui(app, Some(1)),
+		Action::UiDown => super::zoom::step_ui(app, Some(-1)),
+		Action::UiReset => super::zoom::step_ui(app, None),
 		Action::FindStep(older) => find::step(app, older),
 		Action::Edge(top) => {
 			let command = if top {

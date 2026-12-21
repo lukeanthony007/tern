@@ -1069,6 +1069,9 @@ fn label(action: &Action) -> String {
 		Action::Resize(d) => tr!("prefs.keyboard.move_divider_direction", direction = way(d)),
 		Action::FindStep(true) => stencil_i18n::tr!("prefs.keyboard.older_find_match").into_owned(),
 		Action::FindStep(false) => stencil_i18n::tr!("prefs.keyboard.newer_find_match").into_owned(),
+		Action::UiUp => format!("{} +", tr!("prefs.appearance.ui_font_size")),
+		Action::UiDown => format!("{} −", tr!("prefs.appearance.ui_font_size")),
+		Action::UiReset => format!("{} 100%", tr!("prefs.appearance.ui_font_size")),
 		Action::Edge(true) => stencil_i18n::tr!("prefs.keyboard.scroll_to_top").into_owned(),
 		Action::Edge(false) => stencil_i18n::tr!("prefs.keyboard.scroll_to_bottom").into_owned(),
 		Action::Send(bytes) => match &bytes[..] {
@@ -1152,6 +1155,7 @@ fn place(action: &Action) -> (usize, usize) {
 		Action::FindStep(_) => (2, at(Command::Find) + 1),
 		// Under Inspect page, with the browser block's other keys.
 		Action::Browser(_) => (1, at(Command::InspectPage) + 1),
+		Action::UiUp | Action::UiDown | Action::UiReset => (2, at(Command::FontUp)),
 		Action::Edge(_) => (2, at(Command::ScrollTop)),
 		Action::Send(_) => (4, 0),
 		Action::Edit(_) | Action::Code(_) | Action::Markdown(_) => (5, 0),

@@ -387,6 +387,38 @@ mod tests {
 	}
 
 	#[test]
+	fn zooming_the_sidebar_keeps_the_terminal_and_agent_at_their_own_sizes() {
+		use stencil_ui::{InputEvent, ScrollPhase};
+
+		let settings = Settings {
+			layout: Layout::Tiles,
+			font_size: 16,
+			ui_font_size: Some(17),
+			surfaces: crate::settings::surfaces::read(desktop_spec()).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		let id = app.session.focus_id().unwrap();
+		app.session.set_content_zoom(id, 125);
+		app.ui.set_viewport(1440.0, 740.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let header = app.ui.query_all(".ws-right .ws-header").unwrap()[0];
+		let at = app.ui.rect(header).raw().center();
+		app.ui.handle_input(InputEvent::Magnify {
+			x:     at.x,
+			y:     at.y,
+			scale: 1.5,
+			phase: ScrollPhase::None,
+		});
+		app.drain_deferred();
+		assert_eq!(app.session.settings.ui_size(), 18);
+		assert_eq!(app.session.settings.block_ui_size(), 17);
+		assert_eq!(app.session.settings.font_size, 16);
+		assert_eq!(app.session.pane(id).unwrap().content_percent(), 125);
+	}
+
+	#[test]
 	fn zoomed_desktop_headers_and_panel_follow_both_rails_to_their_limit() {
 		let mut spec = desktop_spec();
 		spec[0]["frame"]["left"]["width"] = 480.into();

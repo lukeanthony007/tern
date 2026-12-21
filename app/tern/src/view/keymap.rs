@@ -167,6 +167,12 @@ pub enum Action {
 	Focus(Dir),
 	/// Move the nearest divider.
 	Resize(Dir),
+	/// Enlarge only the desktop's interface.
+	UiUp,
+	/// Shrink only the desktop's interface.
+	UiDown,
+	/// Restore the desktop's interface to its design size.
+	UiReset,
 	/// Step to the older (`true`) or newer find match.
 	FindStep(bool),
 	/// Scroll to the top (`true`) or bottom, outside full-screen programs.
@@ -436,6 +442,9 @@ impl FromStr for Action {
 		Ok(match s {
 			"palette" => Self::Palette,
 			"last_tab" => Self::LastTab,
+			"increase_ui_size" => Self::UiUp,
+			"decrease_ui_size" => Self::UiDown,
+			"reset_ui_size" => Self::UiReset,
 			"find_older" => Self::FindStep(true),
 			"find_newer" => Self::FindStep(false),
 			"scroll_top_at_shell" => Self::Edge(true),
@@ -454,6 +463,9 @@ impl fmt::Display for Action {
 			Self::LastTab => f.write_str("last_tab"),
 			Self::Focus(d) => write!(f, "focus_pane:{}", dir_name(*d)),
 			Self::Resize(d) => write!(f, "resize_split:{}", dir_name(*d)),
+			Self::UiUp => f.write_str("increase_ui_size"),
+			Self::UiDown => f.write_str("decrease_ui_size"),
+			Self::UiReset => f.write_str("reset_ui_size"),
 			Self::FindStep(true) => f.write_str("find_older"),
 			Self::FindStep(false) => f.write_str("find_newer"),
 			Self::Edge(true) => f.write_str("scroll_top_at_shell"),
@@ -803,6 +815,11 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("apple:cmd+backspace", Action::Send(Cow::Borrowed(b"\x15"))),
 	("apple:alt+cmd+p", Action::Run(Command::InsertPath)),
 	("pc:ctrl+shift+/", Action::Run(Command::InsertPath)),
+	// Add Alt to the block zoom keys for the frame. Ctrl+Alt+minus
+	// without Shift already splits a notebook cell.
+	("pc:ctrl+alt+shift+equal", Action::UiUp),
+	("pc:ctrl+alt+shift+minus", Action::UiDown),
+	("pc:ctrl+alt+shift+digit_0", Action::UiReset),
 	// Ctrl+Shift font keys by position: where ⇧0 types `=` (Turkish Q),
 	// Ctrl+Shift+0 stays tab 10.
 	("pc:ctrl+shift+equal", Action::Run(Command::FontUp)),

@@ -626,7 +626,7 @@ pub fn fit_crumbs(app: &mut Tern, pane_id: u64) {
 /// Explorer block `pane_id`'s `--tn-zoom`: the font size's zoom times the
 /// pane's content scale.
 fn pane_zoom(app: &Tern, pane_id: u64) -> f32 {
-	crate::view::zoom::factor(app).max(0.5)
+	crate::view::zoom::block_factor(app).max(0.5)
 		* app
 			.session
 			.pane(pane_id)

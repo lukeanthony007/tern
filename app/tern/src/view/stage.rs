@@ -2599,7 +2599,8 @@ fn sync(app: &mut Tern, change: Change) {
 		.as_ref()
 		.map_or_default(|m| m.cards.clone());
 	let grid_style = GridStyle::of(&app.session.settings, one);
-	let ui_scale = super::zoom::factor(app);
+	let ui_scale = super::zoom::block_factor(app);
+	let separate = app.session.settings.block_ui_font_size.is_some();
 	let studio = super::shell::layout(app) == Some(crate::settings::Layout::Studio);
 	let pacing = *FOCUS_PACE;
 	let dim = app.session.settings.unfocused_dim;
@@ -2836,7 +2837,7 @@ fn sync(app: &mut Tern, change: Change) {
 			continue;
 		};
 		let scale = pane.content_scale();
-		let local = (scale != 1.0).then_some(scale * ui_scale);
+		let local = (separate || scale != 1.0).then_some(scale * ui_scale);
 		struct ContentZoom;
 		ui.memo::<ContentZoom, _>(view.inner, local, |doc, body| {
 			if let Some(zoom) = local {

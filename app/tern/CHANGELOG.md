@@ -22,6 +22,7 @@ versions (`src/changelog.rs`).
 ### Added
 
 - **Desktop frame**: keep files and grouped agents under matching sidebar headers and resize either side smoothly.
+- **Interface zoom**: Ctrl+scroll over the desktop title bar or either sidebar to resize the interface independently. On PC hold Ctrl+Alt+Shift and press =, - or 0 to enlarge, shrink or reset it.
 - **Block zoom**: in a desktop frame, Ctrl+scroll over a block or use the font size shortcuts to resize its contents without scaling the window. Each block remembers its size when you reopen the session.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
 - **Style preferences**: share an accent, corner radius, shadow depth and motion across your workspace, including its native surfaces. Accent text adjusts for contrast whenever the theme changes.
