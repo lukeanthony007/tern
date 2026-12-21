@@ -269,11 +269,16 @@ fn vs_star(v: VertexIn, @builtin(vertex_index) corner: u32) -> StarOut {
 	let c = vec2<f32>(f32(corner & 1u), f32(corner >> 1u)) * 2.0 - 1.0;
 	let center = u.clip * vec4<f32>(p.position, 1.0);
 	let projection = length(vec3<f32>(u.clip[0].y, u.clip[1].y, u.clip[2].y));
-	let projected = 3.0 * v.uv.x * u.size.y * projection / max(center.w, 1e-8);
-	let diameter = clamp(projected, 3.0 * u.point, 180.0 * u.point);
+	// A negative core carries the cloud's fill limit in CSS px. Its radius
+	// describes the whole volume, not the smaller body of a star.
+	let cloud = v.uv1.x < 0.0;
+	let projected = select(3.0, 1.0, cloud) * v.uv.x * u.size.y * projection / max(center.w, 1e-8);
+	let limit = select(180.0, -v.uv1.x, cloud) * u.point;
+	let diameter = clamp(projected, 3.0 * u.point, limit);
+	let thin = select(1.0, sqrt(min(1.0, limit / max(projected, 1e-8))), cloud);
 	let offset = c * diameter * center.w / max(u.size, vec2<f32>(1.0));
 	let pos = select(HIDDEN, center + vec4<f32>(offset, 0.0, 0.0), p.shown && center.w > 0.0);
-	return StarOut(pos, c, v.color, v.uv.y, v.uv1.x, v.uv1.y);
+	return StarOut(pos, c, v.color, v.uv.y * thin, v.uv1.x, v.uv1.y);
 }
 
 // White-hot center, tinted body and exponential halo. Feather the outer
@@ -282,6 +287,13 @@ fn vs_star(v: VertexIn, @builtin(vertex_index) corner: u32) -> StarOut {
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
 	let r2 = dot(in.uv, in.uv);
+	if in.core < 0.0 {
+		// Projecting an isotropic Gaussian along the view ray preserves its
+		// radial profile. Taper the finite support without a visible rim.
+		let weight = exp(-r2 * in.falloff) * (1.0 - smoothstep(0.64, 1.0, r2));
+		let density = weight * in.glow * in.color.a;
+		return vec4<f32>(in.color.rgb * density, density);
+	}
 	let core = (1.0 - smoothstep(0.0, 0.05, r2)) * in.core;
 	let body = (1.0 - smoothstep(0.04, 0.16, r2)) * 0.9;
 	let halo = exp(-r2 * in.falloff) * (1.0 - smoothstep(0.65, 1.0, r2)) * 0.5 * in.glow;

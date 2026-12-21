@@ -107,6 +107,7 @@ fn subdivide(coarse: &Sphere) -> Sphere {
 pub(super) fn build(
 	points: &[super::Point],
 	segments: &[super::Segment],
+	atmosphere: &[super::Cloud],
 	dynamic: bool,
 ) -> Arc<Model> {
 	let stars = points
@@ -115,7 +116,7 @@ pub(super) fn build(
 		.count();
 	let solids = points.len() - stars;
 	let sphere = (solids != 0).then(|| sphere_for(solids, dynamic));
-	let unlit = segments.len() * 2 + stars;
+	let unlit = segments.len() * 2 + stars + atmosphere.len();
 	let mut vertices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.normals.len()) + unlit);
 	let mut indices = Vec::with_capacity(sphere.map_or(0, |s| solids * s.indices.len()) + unlit);
 	if let Some(sphere) = sphere {
@@ -154,6 +155,21 @@ pub(super) fn build(
 			color: point.color,
 			uv: Vec2::new(point.radius, glow),
 			uv1: Vec2::new(core, falloff),
+			..ModelVertex::default()
+		});
+	}
+	// Clouds share the additive instance batch but have no star core. Cap
+	// their combined worst-case fill on dense or deeply zoomed scenes.
+	let limit = (16_777_216. / atmosphere.len().max(1) as f32)
+		.sqrt()
+		.min(640.);
+	for cloud in atmosphere {
+		indices.push(vertices.len() as u32);
+		vertices.push(ModelVertex {
+			position: points[cloud.point].position,
+			color: cloud.color,
+			uv: Vec2::new(cloud.radius, cloud.density),
+			uv1: Vec2::new(-limit, cloud.falloff),
 			..ModelVertex::default()
 		});
 	}
@@ -287,6 +303,12 @@ impl super::Viewport {
 				}
 			}
 		}
+		for (offset, cloud) in self.scene.atmosphere.iter().enumerate() {
+			if self.layout.is_some() || self.displaced.contains(&cloud.point) {
+				patch(&mut state, &mut batch, source, star + offset, 1)[0].position =
+					points[cloud.point].position;
+			}
+		}
 		if let Some(all) = batch {
 			state.vertices.push((0, all));
 		}
@@ -340,7 +362,7 @@ mod tests {
 			ends:  [3, 0],
 			color: Rgba8::new(10, 20, 30, 40),
 		}];
-		let model = build(&points, &segments, false);
+		let model = build(&points, &segments, &[], false);
 		let parts = model.parts();
 		assert_eq!(parts.iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Triangles,
@@ -368,7 +390,7 @@ mod tests {
 	fn an_all_star_scene_tessellates_no_spheres() {
 		let points = [point(0.0, STAR), point(1.0, STAR), point(2.0, STAR)];
 		let segments = [Segment { ends: [0, 2], color: Rgba8::new(1, 2, 3, 255) }];
-		let model = build(&points, &segments, false);
+		let model = build(&points, &segments, &[], false);
 		assert_eq!(model.vertices().len(), points.len() + 2);
 		assert_eq!(model.parts().iter().map(|p| p.topology).collect::<Vec<_>>(), [
 			Topology::Lines,

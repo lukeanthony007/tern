@@ -73,6 +73,16 @@ white center intensity (0–2) and how quickly the halo fades (1–16). A point'
 own material replaces the chart material. Stars add light to each other,
 respect color alpha and shrink with distance. Solid markers block light.
 
+With `chart-spatial-atmosphere`, send up to 32768 clouds in `atmosphere`.
+Each cloud follows a named point, with or without simulation. Several clouds
+can share a point. For example:
+`{"point":"sun","radius":12,"color":"#ffc08080","density":0.6,"falloff":5}`.
+`radius` is in world units (0.001–10000). At the center, opacity is `density`
+(0–1) times the hex color's alpha. It fades as `exp(-falloff * r²)` for
+distance `r` measured in radii, tapering to zero at the edge. Only `falloff`
+is optional (1–16, default 5). Other keys are rejected. Omit `atmosphere`
+or send `[]` to clear the clouds. Only a nonempty list needs the feature.
+
 With `chart-spatial-input`, give points unique `id` strings (1–128 UTF-8 bytes)
 to make them interactive. A chart sends `action` events with a JSON string
 `value`: `spatial.hover` carries `{item}` (null on exit), `spatial.select` and

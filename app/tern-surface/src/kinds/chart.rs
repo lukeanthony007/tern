@@ -431,7 +431,7 @@ fn spatial_field(value: &Value, ids: &[Option<String>]) -> Option<stencil_model:
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	use stencil_math::Vec3;
 	use stencil_model::spatial::{
-		Anchor, Constraint, Information, Label, Motion, Point, Reveal, Segment, Simulation,
+		Anchor, Cloud, Constraint, Information, Label, Motion, Point, Reveal, Segment, Simulation,
 	};
 	use stencil_ui::color::Rgba8;
 
@@ -440,7 +440,11 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		Some(value) => value.as_array()?.as_slice(),
 		None => &[],
 	};
-	if points.is_empty() || points.len() > 8192 || lines.len() > 32768 {
+	let clouds = match p.get("atmosphere") {
+		Some(value) => value.as_array()?.as_slice(),
+		None => &[],
+	};
+	if points.is_empty() || points.len() > 8192 || lines.len() > 32768 || clouds.len() > 32768 {
 		return None;
 	}
 	let default = match p.get("material") {
@@ -628,6 +632,46 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 				.collect::<Option<_>>()?
 		},
 	};
+	let mut atmosphere = Vec::with_capacity(clouds.len());
+	if !clouds.is_empty() {
+		let mut named = std::collections::HashMap::with_capacity(ids.len());
+		for (index, id) in ids.iter().enumerate() {
+			if let Some(name) = id.as_deref()
+				&& named.insert(name, index).is_some()
+			{
+				return None;
+			}
+		}
+		for value in clouds {
+			let c = Props(value.as_object()?);
+			if !c
+				.0
+				.keys()
+				.all(|k| matches!(k.as_str(), "point" | "radius" | "color" | "density" | "falloff"))
+			{
+				return None;
+			}
+			let radius = c.get("radius")?.as_f64()?;
+			let density = c.get("density")?.as_f64()?;
+			let falloff = match c.get("falloff") {
+				Some(v) => v.as_f64()?,
+				None => 5.0,
+			};
+			if !(0.001..=10000.0).contains(&radius)
+				|| !(0.0..=1.0).contains(&density)
+				|| !(1.0..=16.0).contains(&falloff)
+			{
+				return None;
+			}
+			atmosphere.push(Cloud {
+				point:   *named.get(c.str("point")?)?,
+				radius:  radius as f32,
+				color:   Rgba8::parse_hex(c.str("color")?)?,
+				density: density as f32,
+				falloff: falloff as f32,
+			});
+		}
+	}
 	Some(stencil_model::spatial::Scene {
 		points: vertices,
 		segments,
@@ -637,6 +681,7 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		info,
 		motion,
 		fields,
+		atmosphere,
 	})
 }
 
@@ -2495,6 +2540,79 @@ mod tests {
 		data["points"][0]["id"] = json!("hub");
 		data["simulation"] = Value::Null;
 		assert!(parse(&data).is_none(), "mass needs a simulation");
+	}
+
+	#[test]
+	fn spatial_atmosphere_follows_named_points_without_simulation() {
+		use serde_json::{Value, json};
+		use stencil_ui::color::Rgba8;
+
+		use super::{Props, scene};
+		let mut data = json!({
+			"points":[
+				{"x":0,"y":0,"z":0,"radius":1,"color":"#abc"},
+				{"id":"sun","x":1,"y":0,"z":0,"radius":1,"color":"#abc"}
+			],
+			"atmosphere":[
+				{"point":"sun","radius":0.001,"color":"#abc","density":0},
+				{"point":"sun","radius":10000,"color":"#abcdef80","density":1,"falloff":16}
+			]
+		});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		let clouds = parse(&data).unwrap().atmosphere;
+		assert_eq!(clouds.len(), 2);
+		assert_eq!((clouds[0].point, clouds[0].falloff), (1, 5.0));
+		let c = &clouds[1];
+		assert_eq!((c.point, c.radius, c.density, c.falloff), (1, 10000.0, 1.0, 16.0));
+		assert_eq!(c.color, Rgba8::parse_hex("#abcdef80").unwrap());
+		data["points"].as_array_mut().unwrap().reverse();
+		assert!(
+			parse(&data)
+				.unwrap()
+				.atmosphere
+				.iter()
+				.all(|c| c.point == 0)
+		);
+		data["atmosphere"] = json!([]);
+		assert!(parse(&data).unwrap().atmosphere.is_empty());
+		data.as_object_mut().unwrap().remove("atmosphere");
+		assert!(parse(&data).unwrap().atmosphere.is_empty());
+	}
+
+	#[test]
+	fn spatial_atmosphere_rejects_invalid_clouds() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let cloud = json!({"point":"sun","radius":2,"color":"#abc","density":0.5});
+		let mut data = json!({
+			"points":[{"id":"sun","x":0,"y":0,"z":0,"radius":1,"color":"#abc"}]
+		});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		for (key, bad) in [
+			("point", json!("missing")),
+			("point", json!(0)),
+			("color", json!("invalid")),
+			("radius", json!(0.0009)),
+			("radius", json!(10001)),
+			("density", json!(-0.1)),
+			("density", json!(1.1)),
+			("density", json!("0.5")),
+			("falloff", json!(null)),
+			("falloff", json!(0)),
+			("falloff", json!(17)),
+			("extra", json!(true)),
+		] {
+			data["atmosphere"] = json!([cloud, cloud]);
+			data["atmosphere"][1][key] = bad;
+			assert!(parse(&data).is_none(), "{data}");
+		}
+		for bad in [json!(null), json!({}), json!([{}]), json!([null])] {
+			data["atmosphere"] = bad;
+			assert!(parse(&data).is_none(), "{data}");
+		}
+		data["atmosphere"] = Value::Array(vec![cloud; 32769]);
+		assert!(parse(&data).is_none());
 	}
 
 	#[test]

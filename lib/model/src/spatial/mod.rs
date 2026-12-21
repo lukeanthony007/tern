@@ -88,6 +88,22 @@ pub struct Segment {
 	pub color: Rgba8,
 }
 
+/// A soft spherical light distribution centered on a named marker. It has
+/// no mass, pick target or influence on framing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cloud {
+	/// Index of the marker whose current position supplies the center.
+	pub point:   usize,
+	/// Support radius in world units.
+	pub radius:  f32,
+	/// Straight sRGB tint; alpha scales the density.
+	pub color:   Rgba8,
+	/// Peak density (0 to 1).
+	pub density: f32,
+	/// Exponential falloff with squared radial distance (1 to 16).
+	pub falloff: f32,
+}
+
 /// Owned scene data. Only named markers are interactive. Empty `ids` means
 /// a decorative scene; otherwise one optional unique name per point.
 #[derive(Default)]
@@ -102,6 +118,8 @@ pub struct Scene {
 	pub simulation:  Option<Simulation>,
 	/// Additional world and pointer forces, evaluated by the graph solver.
 	pub fields:      Vec<Field>,
+	/// Light attached to markers, in addition to their own materials.
+	pub atmosphere:  Vec<Cloud>,
 	/// Optional pointer and camera dynamics.
 	pub motion:      Option<Motion>,
 	/// Empty or one entry per point, in point order.
@@ -191,6 +209,13 @@ impl Viewport {
 			return false;
 		}
 		if scene.motion.is_some_and(|m| !m.valid())
+			|| scene.atmosphere.len() > 32768
+			|| scene.atmosphere.iter().any(|c| {
+				!ids.get(c.point).is_some_and(Option::is_some)
+					|| !(0.001..=10000.).contains(&c.radius)
+					|| !(0.0..=1.0).contains(&c.density)
+					|| !(1.0..=16.).contains(&c.falloff)
+			})
 			|| !scene.info.valid(&scene)
 			|| points.is_empty()
 			|| points.iter().any(|p| {
@@ -221,7 +246,8 @@ impl Viewport {
 			(selected, hover)
 		});
 		let home = Camera::fit(&scene.points);
-		let model = geometry::build(&scene.points, &scene.segments, layout.is_some());
+		let model =
+			geometry::build(&scene.points, &scene.segments, &scene.atmosphere, layout.is_some());
 		if let Some((selected, hover)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
 				v.kinetics = scene.motion.map(|_| Box::default());
@@ -301,6 +327,44 @@ mod tests {
 	use stencil_ui::{InputEvent, Modifiers, Pointer, Tag, css::Property};
 
 	use super::*;
+
+	#[test]
+	fn atmosphere_follows_displacement_without_changing_fit_or_pick_geometry() {
+		let mut doc = Document::new();
+		let el = doc.create(Tag::Div);
+		doc.append(doc.body(), el);
+		let point = Point {
+			position: Vec3::ZERO,
+			radius:   0.1,
+			color:    Rgba8::new(10, 80, 150, 255),
+			material: Material::Star { glow: 1., core: 1., falloff: 4. },
+		};
+		let cloud =
+			Cloud { point: 0, radius: 12., color: point.color, density: 0.25, falloff: 5. };
+		let scene = |i| Scene {
+			points: vec![point],
+			ids: vec![Some("anchor".to_owned())],
+			atmosphere: vec![Cloud { point: i, ..cloud }, cloud],
+			..Default::default()
+		};
+		assert!(Viewport::show(&mut doc, el, scene(0)));
+		assert!(!Viewport::show(&mut doc, el, scene(1)));
+		doc.update_painted::<Viewport, _>(el, |v| {
+			assert_eq!(v.home, Camera::fit(&[point]));
+			assert_eq!(v.scene.points.len(), 1);
+			v.scene.points[0].position = Vec3::Y;
+			v.displaced.insert(0);
+			v.highlight();
+			let mut moved = 0;
+			for (_, vertices) in &v.look.vertices {
+				for vertex in vertices {
+					assert_eq!(vertex.position, Vec3::Y);
+					moved += 1;
+				}
+			}
+			assert_eq!(moved, 3);
+		});
+	}
 
 	#[test]
 	fn a_drag_survives_data_and_size_changes_and_home_refits() {
