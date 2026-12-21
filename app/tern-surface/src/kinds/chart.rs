@@ -364,6 +364,68 @@ fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
 	}
 }
 
+/// One entry of `fields`: its kind's keys exactly, ids resolved against the
+/// named points, ranges checked by the model.
+fn spatial_field(value: &Value, ids: &[Option<String>]) -> Option<stencil_model::spatial::Field> {
+	use stencil_math::Vec3;
+	use stencil_model::spatial::{Center, Field, FieldKind};
+
+	let f = Props(value.as_object()?);
+	let named = |name: &str| ids.iter().position(|id| id.as_deref() == Some(name));
+	let number = |key: &str| Some(f.get(key)?.as_f64()? as f32);
+	let triple = |value: &Value| {
+		let [x, y, z] = value.as_array()?.as_slice() else {
+			return None;
+		};
+		Some(Vec3::new(x.as_f64()? as f32, y.as_f64()? as f32, z.as_f64()? as f32))
+	};
+	let center = || match f.get("center")? {
+		Value::String(name) => Some(Center::Point(named(name)?)),
+		value => Some(Center::Position(triple(value)?)),
+	};
+	let (kind, keys): (_, &[&str]) = match f.str("kind")? {
+		"orbit" => (
+			FieldKind::Orbit {
+				center: center()?,
+				axis:   triple(f.get("axis")?)?,
+				radius: number("radius")?,
+				speed:  number("speed")?,
+			},
+			&["center", "axis", "radius", "speed"],
+		),
+		"well" => (
+			FieldKind::Well {
+				center:   center()?,
+				strength: number("strength")?,
+				radius:   number("radius")?,
+			},
+			&["center", "strength", "radius"],
+		),
+		"drift" => (FieldKind::Drift { strength: number("strength")?, speed: number("speed")? }, &[
+			"strength", "speed",
+		]),
+		"pointer" => {
+			(FieldKind::Pointer { strength: number("strength")?, radius: number("radius")? }, &[
+				"strength", "radius",
+			])
+		},
+		_ => return None,
+	};
+	if !f
+		.0
+		.keys()
+		.all(|k| matches!(k.as_str(), "kind" | "target") || keys.contains(&k.as_str()))
+	{
+		return None;
+	}
+	let target = match f.get("target") {
+		Some(v) => Some(named(v.as_str()?)?),
+		None => None,
+	};
+	let field = Field { target, kind };
+	field.valid(ids).then_some(field)
+}
+
 /// Bound both the input and its expanded mesh before allocating. Reject the
 /// entire update rather than shifting indices when a point is malformed.
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
@@ -459,7 +521,10 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 				priority: number(l, "priority", 0.0)?,
 			});
 		}
-		if point.get("pinned").is_some() || point.get("cluster").is_some() {
+		if point.get("pinned").is_some()
+			|| point.get("cluster").is_some()
+			|| point.get("mass").is_some()
+		{
 			if simulation.is_none() || point.str("id").is_none() {
 				return None;
 			}
@@ -476,6 +541,13 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 					return None;
 				}
 				c.cluster = Some(name.to_owned());
+			}
+			if let Some(v) = point.get("mass") {
+				let mass = v.as_f64()? as f32;
+				if !(0.1..=100.0).contains(&mass) {
+					return None;
+				}
+				c.mass = Some(mass);
 			}
 		}
 		let position =
@@ -543,6 +615,19 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 			});
 		}
 	}
+	let fields = match p.get("fields") {
+		None => Vec::new(),
+		Some(raw) => {
+			let list = raw.as_array()?;
+			if list.len() > 32 || (simulation.is_none() && !list.is_empty()) {
+				return None;
+			}
+			list
+				.iter()
+				.map(|value| spatial_field(value, &ids))
+				.collect::<Option<_>>()?
+		},
+	};
 	Some(stencil_model::spatial::Scene {
 		points: vertices,
 		segments,
@@ -551,6 +636,7 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		constraints,
 		info,
 		motion,
+		fields,
 	})
 }
 
@@ -2387,6 +2473,106 @@ mod tests {
 		assert!(parse(&data).is_none());
 		data["simulation"] = Value::Null;
 		assert!(parse(&data).unwrap().simulation.is_none());
+	}
+
+	#[test]
+	fn spatial_mass_needs_a_simulated_body_and_stays_in_range() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let mut data = json!({"points":[{"id":"hub","x":0,"y":0,"z":0,"radius":1,"color":"#abc","mass":4}],"simulation":{}});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		let parsed = parse(&data).unwrap();
+		assert_eq!(parsed.constraints[0].mass, Some(4.0));
+		assert_eq!(parsed.constraints[0].pinned, None);
+		for bad in [json!(0.05), json!(101), json!(-1), json!("2"), json!(null)] {
+			data["points"][0]["mass"] = bad;
+			assert!(parse(&data).is_none());
+		}
+		data["points"][0]["mass"] = json!(100);
+		data["points"][0].as_object_mut().unwrap().remove("id");
+		assert!(parse(&data).is_none(), "an unnamed point has no body");
+		data["points"][0]["id"] = json!("hub");
+		data["simulation"] = Value::Null;
+		assert!(parse(&data).is_none(), "mass needs a simulation");
+	}
+
+	#[test]
+	fn spatial_fields_resolve_names_and_reject_loose_shapes() {
+		use serde_json::{Value, json};
+		use stencil_math::Vec3;
+		use stencil_model::spatial::{Center, Field, FieldKind};
+
+		use super::{Props, scene};
+		let mut data = json!({
+			"points":[
+				{"id":"sun","x":0,"y":0,"z":0,"radius":1,"color":"#abc"},
+				{"x":1,"y":0,"z":0,"radius":1,"color":"#abc"},
+				{"id":"moon","x":2,"y":0,"z":0,"radius":1,"color":"#abc"}
+			],
+			"simulation":{},
+			"fields":[
+				{"kind":"orbit","target":"moon","center":"sun","axis":[0,1,0],"radius":2,"speed":-1.5},
+				{"kind":"well","center":[1,2,3],"strength":-0.5,"radius":10},
+				{"kind":"drift","strength":0.2,"speed":0},
+				{"kind":"pointer","strength":1,"radius":64}
+			]
+		});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		assert_eq!(parse(&data).unwrap().fields, [
+			Field {
+				target: Some(2),
+				kind:   FieldKind::Orbit {
+					center: Center::Point(0),
+					axis:   Vec3::new(0.0, 1.0, 0.0),
+					radius: 2.0,
+					speed:  -1.5,
+				},
+			},
+			Field {
+				target: None,
+				kind:   FieldKind::Well {
+					center:   Center::Position(Vec3::new(1.0, 2.0, 3.0)),
+					strength: -0.5,
+					radius:   10.0,
+				},
+			},
+			Field { target: None, kind: FieldKind::Drift { strength: 0.2, speed: 0.0 } },
+			Field { target: None, kind: FieldKind::Pointer { strength: 1.0, radius: 64.0 } },
+		]);
+		let good = data["fields"].clone();
+		data["fields"] = json!([]);
+		assert!(parse(&data).unwrap().fields.is_empty());
+		data.as_object_mut().unwrap().remove("fields");
+		assert!(parse(&data).unwrap().fields.is_empty());
+		for bad in [
+			json!(null),
+			json!({}),
+			json!([{"kind":"spin","strength":0.1,"speed":1}]),
+			json!([{"kind":"drift","strength":0.1}]),
+			json!([{"kind":"drift","strength":0.1,"speed":1,"radius":2}]),
+			json!([{"kind":"drift","strength":0.1,"speed":1,"target":null}]),
+			json!([{"kind":"drift","strength":0.1,"speed":"1"}]),
+			json!([{"kind":"drift","strength":0.1,"speed":1,"target":"ghost"}]),
+			json!([{"kind":"well","center":"ghost","strength":0.1,"radius":1}]),
+			json!([{"kind":"well","center":[0,0],"strength":0.1,"radius":1}]),
+			json!([{"kind":"well","center":[0,0,"0"],"strength":0.1,"radius":1}]),
+			json!([{"kind":"well","center":null,"strength":0.1,"radius":1}]),
+			json!([{"kind":"well","target":"sun","center":"sun","strength":0.1,"radius":1}]),
+			json!([{"kind":"well","center":[2e6,0,0],"strength":0.1,"radius":1}]),
+			json!([{"kind":"well","center":"sun","strength":2,"radius":1}]),
+			json!([{"kind":"orbit","center":"sun","axis":[0,0,0],"radius":1,"speed":1}]),
+			json!([{"kind":"orbit","center":"sun","axis":[0,1,0],"radius":1,"speed":7}]),
+			json!([{"kind":"drift","strength":-0.1,"speed":1}]),
+			json!([{"kind":"pointer","strength":0.5,"radius":0.5}]),
+			json!(vec![json!({"kind":"drift","strength":0.1,"speed":1}); 33]),
+		] {
+			data["fields"] = bad;
+			assert!(parse(&data).is_none(), "{}", data["fields"]);
+		}
+		data["fields"] = good;
+		data["simulation"] = Value::Null;
+		assert!(parse(&data).is_none(), "fields need a simulation");
 	}
 
 	#[test]

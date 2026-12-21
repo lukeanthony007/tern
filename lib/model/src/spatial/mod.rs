@@ -3,6 +3,7 @@
 //! changes the view.
 
 mod camera;
+mod fields;
 mod forces;
 mod geometry;
 mod info;
@@ -16,6 +17,7 @@ use std::{
 	sync::Arc,
 };
 
+pub use fields::{Center, Field, FieldKind};
 pub use info::{Anchor, Information, Label, Reveal};
 pub use input::Interaction;
 pub use motion::Motion;
@@ -98,6 +100,8 @@ pub struct Scene {
 	pub ids:         Vec<Option<String>>,
 	/// Enable force-directed positioning of named markers.
 	pub simulation:  Option<Simulation>,
+	/// Additional world and pointer forces, evaluated by the graph solver.
+	pub fields:      Vec<Field>,
 	/// Optional pointer and camera dynamics.
 	pub motion:      Option<Motion>,
 	/// Empty or one entry per point, in point order.
@@ -169,11 +173,16 @@ impl Viewport {
 			}
 		}
 		if simulation.is_some_and(|config| named.is_empty() || !config.valid())
+			|| scene.fields.len() > 32
+			|| (!scene.fields.is_empty()
+				&& (simulation.is_none() || scene.fields.iter().any(|f| !f.valid(ids))))
 			|| (!constraints.is_empty()
 				&& (simulation.is_none()
 					|| constraints.len() != points.len()
 					|| constraints.iter().enumerate().any(|(i, c)| {
-						(c.pinned.is_some() || c.cluster.is_some()) && ids[i].is_none()
+						(c.pinned.is_some() || c.cluster.is_some() || c.mass.is_some())
+							&& ids[i].is_none()
+							|| c.mass.is_some_and(|m| !(0.1..=100.).contains(&m))
 							|| c
 								.cluster
 								.as_ref()
@@ -257,6 +266,10 @@ impl Viewport {
 			history: Vec::new(),
 		});
 		Self::mount_info(doc, el);
+		doc.observe_reduced_motion(el, |doc, el, _| {
+			Self::refresh_info(doc, el);
+			doc.mark_paint(el);
+		});
 		doc.set_attr(el, "tabindex", "0");
 		use EventKind as E;
 		for kind in [

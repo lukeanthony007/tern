@@ -431,6 +431,11 @@ impl Viewport {
 		let Some(mut v) = doc.painted_mut::<Self>(el) else {
 			return;
 		};
+		let field_changed = v.layout.as_mut().is_some_and(|layout| match ev.kind {
+			E::PointerMove if !capture => layout.cursor(Some((at, size))),
+			E::PointerLeave | E::PointerDown | E::PointerCancel => layout.cursor(None),
+			_ => false,
+		});
 		let action = v.handle(ev, at, size, doc.reduced_motion);
 		// Camera travel invalidates a stationary pointer's previous hit.
 		let leave = matches!(action, Some(Interaction::Focus(..)))
@@ -440,7 +445,7 @@ impl Viewport {
 		if let Some(leave) = leave {
 			doc.emit(el, leave);
 		}
-		if !passive || action.is_some() {
+		if !passive || action.is_some() || field_changed {
 			doc.mark_paint(el);
 			Self::refresh_info(doc, el);
 		}
@@ -751,6 +756,186 @@ mod tests {
 		assert_eq!(doc.painted::<Viewport>(el).unwrap().scene.points[0].position, Vec3::Y);
 		assert!(Viewport::show(&mut doc, el, scene()));
 		assert_eq!(doc.painted::<Viewport>(el).unwrap().scene.points[0].position, Vec3::ZERO);
+	}
+
+	fn field_scene(kind: FieldKind) -> Scene {
+		Scene {
+			simulation: Some(Simulation {
+				gravity: 0.,
+				repulsion: 0.,
+				attraction: 0.,
+				..Default::default()
+			}),
+			fields: vec![Field { kind, target: Some(2) }],
+			..scene()
+		}
+	}
+
+	#[test]
+	fn annotated_orbit_resumes_without_input_when_motion_is_allowed_again() {
+		let (mut doc, el) = mount();
+		let mut data = field_scene(FieldKind::Orbit {
+			center: Center::Point(0),
+			axis:   Vec3::Z,
+			speed:  1.,
+			radius: 1.,
+		});
+		data.info.labels =
+			vec![None, None, Some(Label { text: "Orbit".into(), ..Default::default() })];
+		doc.set_reduced_motion(true);
+		assert!(Viewport::show(&mut doc, el, data));
+		doc.update(10.);
+		doc.update(70.);
+		let position = |doc: &Document| doc.painted::<Viewport>(el).unwrap().scene.points[2].position;
+		assert_eq!(position(&doc), Vec3::X);
+		doc.set_reduced_motion(false);
+		for i in 1..=4 {
+			doc.update(70. + 20. * i as f64);
+			doc.run_callbacks();
+		}
+		assert!(position(&doc).y > 0.);
+		let mut prefs = doc.preferences();
+		prefs.reduce_motion = true;
+		doc.set_preferences(prefs);
+		let stopped = position(&doc);
+		doc.update(210.);
+		doc.run_callbacks();
+		doc.update(280.);
+		doc.run_callbacks();
+		assert!(!doc.refresh_pending());
+		assert_eq!(position(&doc), stopped);
+		prefs.reduce_motion = false;
+		doc.set_preferences(prefs);
+		for i in 1..=4 {
+			doc.update(280. + 20. * i as f64);
+			doc.run_callbacks();
+		}
+		assert_ne!(position(&doc), stopped);
+	}
+
+	#[test]
+	fn signed_orbits_follow_a_moved_center_past_the_settling_limit() {
+		for speed in [1., -1.] {
+			let (mut doc, el) = mount();
+			let data = field_scene(FieldKind::Orbit {
+				center: Center::Point(0),
+				axis: Vec3::Z * 2.,
+				speed,
+				radius: 1.,
+			});
+			assert!(Viewport::show(&mut doc, el, data));
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			v.position(0, Vec3::Y * 2.);
+			for n in 0..=700 {
+				assert!(v.simulate(n as f64 * 17., false));
+			}
+			let delta = v.scene.points[2].position - Vec3::Y * 2.;
+			assert!((delta.length() - 1.).abs() < 0.03, "{delta:?}");
+			assert!(v.simulate(11917., false));
+			let next = v.scene.points[2].position - Vec3::Y * 2.;
+			assert!(delta.cross(next).z * speed > 0.);
+			assert_eq!(v.scene.points[0].position, Vec3::Y * 2.);
+			let frozen = v.scene.points[2].position;
+			assert!(!v.simulate(12100., true));
+			assert!(v.simulate(45000., false));
+			assert_eq!(v.scene.points[2].position, frozen);
+		}
+	}
+
+	#[test]
+	fn drift_survives_reordering_but_not_pinning_or_removal() {
+		let (mut doc, el) = mount();
+		let kind = FieldKind::Drift { speed: 1.4, strength: 0.65 };
+		assert!(Viewport::show(&mut doc, el, field_scene(kind)));
+		let position = {
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			for n in 0..=720 {
+				assert!(v.simulate(n as f64 * 17., false));
+			}
+			assert_ne!(v.scene.points[2].position, Vec3::X);
+			assert_eq!(v.scene.points[1].position, -Vec3::X);
+			v.scene.points[2].position
+		};
+		let mut data = field_scene(kind);
+		data.ids.swap(1, 2);
+		data.points.swap(1, 2);
+		data.fields[0].target = Some(1);
+		assert!(Viewport::show(&mut doc, el, data));
+		{
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert_eq!(v.scene.points[1].position, position);
+			v.layout.as_mut().unwrap().toggle(&BTreeSet::from([1]));
+			for n in 0..20 {
+				v.simulate(13000. + n as f64 * 17., false);
+			}
+			assert!(!v.simulate(14000., false));
+			assert_eq!(v.scene.points[1].position, position);
+		}
+		let mut data = field_scene(kind);
+		data.fields.clear();
+		assert!(Viewport::show(&mut doc, el, data));
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		v.layout.as_mut().unwrap().toggle(&BTreeSet::from([2]));
+		for n in 0..20 {
+			v.simulate(15000. + n as f64 * 17., false);
+		}
+		assert!(!v.simulate(16000., false));
+	}
+
+	#[test]
+	fn wells_superpose_respect_radius_and_accelerate_heavy_points_less() {
+		let sample = |mass, strength, radius| {
+			let (mut doc, el) = mount();
+			let mut data = field_scene(FieldKind::Well { center: Center::Point(0), strength, radius });
+			data.fields.push(Field {
+				target: Some(2),
+				kind:   FieldKind::Well {
+					center: Center::Position(Vec3::X + Vec3::Y),
+					strength,
+					radius,
+				},
+			});
+			data.constraints = vec![Constraint::default(); 3];
+			data.constraints[2].mass = Some(mass);
+			assert!(Viewport::show(&mut doc, el, data));
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			v.simulate(0., false);
+			v.simulate(17., false);
+			v.scene.points[2].position - Vec3::X
+		};
+		let a = sample(1., 0.2, 2.);
+		assert!(a.x < 0. && a.y > 0.);
+		assert!((a + sample(1., -0.2, 2.)).length() < 1e-6);
+		assert!((a - sample(4., 0.2, 2.) * 4.).length() < 1e-6);
+		assert_eq!(sample(1., 0.2, 1.), Vec3::ZERO);
+	}
+
+	#[test]
+	fn pointer_between_marks_wakes_a_sleeping_graph_and_reverses_with_polarity() {
+		for strength in [-0.05, 0.05] {
+			let (mut doc, el) = mount();
+			let mut data = field_scene(FieldKind::Pointer { strength, radius: 64. });
+			data.fields[0].target = Some(0);
+			assert!(Viewport::show(&mut doc, el, data));
+			{
+				let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+				for n in 0..20 {
+					v.simulate(n as f64 * 17., false);
+				}
+				assert!(!v.simulate(400., false));
+			}
+			doc.handle_input(InputEvent::PointerMove {
+				x:       238.,
+				y:       150.,
+				pointer: Pointer::MOUSE,
+				mods:    Modifiers::default(),
+			});
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(v.simulate(420., false));
+			v.simulate(437., false);
+			assert!(v.scene.points[0].position.x * strength > 0.);
+			assert_eq!(v.scene.points[0].position.z, 0.);
+		}
 	}
 
 	#[test]

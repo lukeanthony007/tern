@@ -6,6 +6,8 @@ use web_time::Instant;
 
 use crate::{Document, NodeId, anim, css, gfx, input, layout, paint, style, text};
 
+struct MotionPreference(crate::Signal<bool>);
+
 /// The appearance and accessibility preferences a document follows
 /// ([`Document::set_preferences`]): the system's, unless the app keeps
 /// settings of its own.
@@ -427,6 +429,7 @@ impl Document {
 		} else {
 			css::Scheme::Light
 		};
+		let motion_changed = self.reduced_motion != preferences.reduce_motion;
 		self.reduced_motion = preferences.reduce_motion;
 		#[cfg(feature = "reduce-transparency")]
 		{
@@ -434,6 +437,9 @@ impl Document {
 		}
 		self.increased_contrast = preferences.increase_contrast;
 		self.differentiate_without_color = preferences.differentiate_without_color;
+		if motion_changed {
+			self.motion_changed();
+		}
 		style::environment_changed(self);
 	}
 
@@ -455,11 +461,37 @@ impl Document {
 	pub fn set_reduced_motion(&mut self, on: bool) {
 		if self.reduced_motion != on {
 			self.reduced_motion = on;
-			if on {
-				crate::layout_motion::stop_travel(self);
-			}
+			self.motion_changed();
 			style::environment_changed(self);
 		}
+	}
+
+	fn motion_changed(&mut self) {
+		if self.reduced_motion {
+			crate::layout_motion::stop_travel(self);
+		}
+		if let Some(pref) = self.state::<MotionPreference>(self.body()) {
+			pref.0.clone().set(self, self.reduced_motion);
+		}
+	}
+
+	/// Tell an animation owner the current reduced-motion preference and
+	/// subsequent changes, so it can stop requesting frames while paused.
+	/// The subscription ends when the owner unmounts.
+	pub fn observe_reduced_motion(
+		&mut self,
+		owner: NodeId,
+		f: impl Fn(&mut Document, NodeId, bool) + 'static,
+	) {
+		let root = self.body();
+		let signal = if let Some(pref) = self.state::<MotionPreference>(root) {
+			pref.0.clone()
+		} else {
+			let signal = crate::Signal::new(self.reduced_motion);
+			self.set_state(root, MotionPreference(signal.clone()));
+			signal
+		};
+		signal.bind(self, owner, move |doc, node, on| f(doc, node, *on));
 	}
 
 	/// Selects opaque material fallbacks and re-evaluates transparency media

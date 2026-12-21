@@ -53,6 +53,8 @@ pub struct Constraint {
 	pub cluster: Option<String>,
 	/// Whether this body stays fixed under force.
 	pub pinned:  Option<bool>,
+	/// Inertial and repulsive mass; absent means unit mass.
+	pub mass:    Option<f32>,
 }
 
 const STEP: f64 = 1000.0 / 60.0;
@@ -85,14 +87,17 @@ impl Layout {
 				});
 				Body {
 					active: id.is_some(),
+					mass: constraint.and_then(|c| c.mass).unwrap_or(1.),
 					pinned: constraint.and_then(|c| c.pinned).unwrap_or(false),
 					cluster,
 					..Default::default()
 				}
 			})
 			.collect();
+		let mut forces = Forces::new(n);
+		forces.fields = fields::Fields::new(scene);
 		Some(Self {
-			forces: Forces::new(n),
+			forces,
 			bodies,
 			seeds: scene.points.iter().map(|p| p.position).collect(),
 			last: None,
@@ -109,6 +114,10 @@ impl Layout {
 		old: &Viewport,
 	) {
 		let Some(previous) = &old.layout else { return };
+		self.forces.fields.seconds = previous.forces.fields.seconds;
+		if self.forces.fields.interactive {
+			self.forces.fields.pointer = previous.forces.fields.pointer;
+		}
 		for (j, id) in old.scene.ids.iter().enumerate() {
 			let Some(&i) = id.as_deref().and_then(|name| named.get(name)) else {
 				continue;
@@ -124,6 +133,16 @@ impl Layout {
 				body.velocity = previous.bodies[j].velocity;
 			}
 		}
+	}
+
+	/// Pointer fields must wake a sleeping graph even between markers.
+	pub(super) fn cursor(&mut self, next: Option<(Vec2, Vec2)>) -> bool {
+		if !self.forces.fields.interactive || self.forces.fields.pointer == next {
+			return false;
+		}
+		self.forces.fields.pointer = next;
+		self.wake();
+		true
 	}
 
 	pub(super) fn wake(&mut self) {
@@ -178,6 +197,9 @@ impl Viewport {
 		*last = now - elapsed % STEP;
 		let held = self.drag.and_then(|d| d.marker());
 		let config = self.scene.simulation.unwrap();
+		if layout.forces.fields.pointer.is_some() {
+			layout.forces.fields.camera = Some(self.camera);
+		}
 		let mut changed = false;
 		for _ in 0..due.min(budget).min(layout.remaining) {
 			let speed = layout.forces.tick(
@@ -188,6 +210,11 @@ impl Viewport {
 				held,
 			);
 			changed |= speed > 0.0;
+			if layout.forces.fields.continuous {
+				layout.remaining = LIMIT;
+				layout.quiet = 0;
+				continue;
+			}
 			layout.remaining -= 1;
 			layout.quiet = if speed < 0.0005 { layout.quiet + 1 } else { 0 };
 			if layout.quiet >= 12 {
@@ -198,7 +225,12 @@ impl Viewport {
 		if changed {
 			self.dirty = true;
 			self.home = Camera::fit(&self.scene.points);
-			if self.moved || self.drag.is_some() || self.flight.is_some() {
+			if self.moved
+				|| self.drag.is_some()
+				|| self.flight.is_some()
+				|| layout.forces.fields.continuous
+				|| layout.forces.fields.pointer.is_some()
+			{
 				self.camera.update_bounds(self.home);
 			} else {
 				self.camera = self.home;

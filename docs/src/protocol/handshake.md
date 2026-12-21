@@ -122,6 +122,34 @@ escapes. Other fields are rejected. Reduced motion turns off coast, spring
 and throw but keeps snap. `spatial.move` reports where a marker was dropped,
 before any further simulation moves it.
 
+With `chart-spatial-fields`, a simulation can carry forces besides its links.
+A named point's optional `mass` (0.1–100, default 1) slows how quickly it
+accelerates and strengthens how it repels others. `fields` lists up to 32
+forces (default `[]`); a nonempty list needs `simulation`. Each acts on every
+named point, or only on the one whose id is its optional `target`. A `center`
+is a point id or a world position `[x,y,z]`, and a field cannot target its own
+center. Positions take coordinates up to 1e6 in magnitude. Every other key
+shown is required, and no key may be `null`:
+
+- `{"kind":"orbit","center","axis":[x,y,z],"radius","speed"}` guides points
+  toward a circle of `radius` (0.001–10000 world units) around `center`, in
+  the plane perpendicular to `axis` (length at least 0.001), travelling at
+  `speed` radians per second (−6 to 6; the sign sets the direction). Points
+  are steered, not locked, so links and other forces still bend the path.
+- `{"kind":"well","center","strength","radius"}` attracts points within
+  `radius` (0.001–10000 world units) of `center` when `strength` (−1 to 1)
+  is positive and repels them when it is negative.
+- `{"kind":"drift","strength","speed"}` stirs points along a deterministic
+  current; `strength` is 0–1 and `speed` 0–6 radians per second.
+- `{"kind":"pointer","strength","radius"}` attracts points within `radius`
+  CSS pixels (1–2048) of the pointer when `strength` (−1 to 1) is positive
+  and repels them when it is negative.
+
+An orbit with a nonzero `speed` and a drift with nonzero `strength` and
+`speed` keep the scene moving; wells and the pointer let it settle. Fields do
+not need `motion`. Reduced motion suspends them with the rest of the
+simulation. Other kinds and keys are rejected.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

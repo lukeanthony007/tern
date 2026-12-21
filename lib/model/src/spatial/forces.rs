@@ -25,8 +25,10 @@ const DEPTH: u8 = 24;
 const NONE: u32 = u32::MAX;
 
 /// Motion state of one point, aligned with the scene's points.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Body {
+	/// Inertial mass and weight in repulsive interactions.
+	pub mass:     f32,
 	/// World units per tick.
 	pub velocity: Vec3,
 	/// Held in place; still pushes and pulls the others.
@@ -35,6 +37,12 @@ pub(super) struct Body {
 	pub cluster:  Option<usize>,
 	/// Named and simulated. Inactive points neither move nor exert force.
 	pub active:   bool,
+}
+
+impl Default for Body {
+	fn default() -> Self {
+		Self { mass: 1., velocity: Vec3::ZERO, pinned: false, cluster: None, active: false }
+	}
 }
 
 /// An octree cell. Children are eight consecutive cells; a leaf chains its
@@ -46,6 +54,7 @@ struct Cell {
 	/// Center of mass of the bodies below.
 	mass:   Vec3,
 	count:  f32,
+	weight: f32,
 	/// Largest radius below.
 	reach:  f32,
 	child:  u32,
@@ -54,27 +63,38 @@ struct Cell {
 
 impl Cell {
 	const fn new(center: Vec3, half: f32) -> Self {
-		Self { center, half, mass: Vec3::ZERO, count: 0.0, reach: 0.0, child: NONE, first: NONE }
+		Self {
+			center,
+			half,
+			mass: Vec3::ZERO,
+			count: 0.0,
+			weight: 0.,
+			reach: 0.0,
+			child: NONE,
+			first: NONE,
+		}
 	}
 }
 
 /// Scratch for the solver, sized once and reused every tick.
 pub(super) struct Forces {
+	pub fields: super::fields::Fields,
 	/// Velocity change per body this tick, in spacing units.
-	push:    Vec<Vec3>,
-	degree:  Vec<f32>,
+	push:       Vec<Vec3>,
+	degree:     Vec<f32>,
 	/// Per cluster: summed positions, then their mean.
-	centers: Vec<Vec3>,
-	members: Vec<f32>,
-	cells:   Vec<Cell>,
+	centers:    Vec<Vec3>,
+	members:    Vec<f32>,
+	cells:      Vec<Cell>,
 	/// Next body in the same leaf.
-	next:    Vec<u32>,
-	stack:   Vec<u32>,
+	next:       Vec<u32>,
+	stack:      Vec<u32>,
 }
 
 impl Forces {
 	pub(super) fn new(count: usize) -> Self {
 		Self {
+			fields:  Default::default(),
 			push:    Vec::with_capacity(count),
 			degree:  Vec::with_capacity(count),
 			centers: Vec::with_capacity(count),
@@ -133,6 +153,9 @@ impl Forces {
 		self.springs(config.attraction, spacing, points, edges, bodies, held);
 		self.build(points, bodies, low, high);
 		self.repel(config.repulsion, spacing, points, bodies, held);
+		self
+			.fields
+			.apply(config, points, bodies, held, &mut self.push);
 
 		let keep = 1.0 - config.damping;
 		let limit = 1.0 + 2.0 * reach / spacing;
@@ -150,7 +173,8 @@ impl Forces {
 			if let Some(cluster) = body.cluster {
 				pull += (self.centers[cluster] - position) * (config.clustering / spacing);
 			}
-			let velocity = ((body.velocity / spacing + pull) * keep).clamp_length_max(limit);
+			let velocity =
+				((body.velocity / spacing + pull / body.mass) * keep).clamp_length_max(limit);
 			point.position =
 				(position + velocity * spacing).clamp(Vec3::splat(-1e6), Vec3::splat(1e6));
 			body.velocity = point.position - position;
@@ -213,29 +237,34 @@ impl Forces {
 		for index in (0..self.cells.len()).rev() {
 			let cell = self.cells[index];
 			let (mut sum, mut count, mut reach) = (Vec3::ZERO, 0.0, 0.0_f32);
+			let mut weight = 0.;
 			if cell.child == NONE {
 				let mut body = cell.first;
 				while body != NONE {
 					let point = &points[body as usize];
-					sum += point.position;
+					let mass = bodies[body as usize].mass;
+					sum += point.position * mass;
+					weight += mass;
 					count += 1.0;
 					reach = reach.max(point.radius);
 					body = self.next[body as usize];
 				}
 			} else {
 				for child in &self.cells[cell.child as usize..cell.child as usize + 8] {
-					sum += child.mass * child.count;
+					sum += child.mass * child.weight;
+					weight += child.weight;
 					count += child.count;
 					reach = reach.max(child.reach);
 				}
 			}
 			let cell = &mut self.cells[index];
 			cell.mass = if count > 0.0 {
-				sum / count
+				sum / weight
 			} else {
 				cell.center
 			};
 			cell.count = count;
+			cell.weight = weight;
 			cell.reach = reach;
 		}
 	}
@@ -308,7 +337,7 @@ impl Forces {
 					// on top of it.
 					let delta = (cell.mass - position) / spacing;
 					let squared = delta.length_squared();
-					push -= delta * (repulsion * cell.count / ((squared + SOFTENING) * squared.sqrt()));
+					push -= delta * (repulsion * cell.weight / ((squared + SOFTENING) * squared.sqrt()));
 					continue;
 				}
 				if cell.child != NONE {
@@ -322,9 +351,9 @@ impl Forces {
 					let (direction, distance) =
 						separation(position, cell.mass, index, cell.first as usize, spacing);
 					let contact = touch.max(COINCIDENT);
-					let force = repulsion / (distance * distance + SOFTENING)
-						+ COLLISION * (contact - distance).max(0.0) * 0.5;
-					push -= direction * (force * cell.count);
+					let force = repulsion * cell.weight / (distance * distance + SOFTENING)
+						+ COLLISION * (contact - distance).max(0.0) * 0.5 * cell.count;
+					push -= direction * force;
 					continue;
 				}
 				let mut other = cell.first;
@@ -334,7 +363,7 @@ impl Forces {
 						let them = &points[near];
 						let (direction, distance) =
 							separation(position, them.position, index, near, spacing);
-						let mut force = repulsion / (distance * distance + SOFTENING);
+						let mut force = repulsion * bodies[near].mass / (distance * distance + SOFTENING);
 						let contact = ((point.radius + them.radius) / spacing).max(COINCIDENT);
 						if distance < contact {
 							let share = if fixed(&bodies[near], near, held) {
@@ -439,6 +468,21 @@ mod tests {
 			.map(|_| forces.tick(config, points, edges, bodies, held))
 			.last()
 			.unwrap_or(0.0)
+	}
+
+	#[test]
+	fn a_heavier_source_pushes_harder_near_and_far() {
+		for distance in [2., 20.] {
+			let pushed = |mass| {
+				let mut points = [point(Vec3::ZERO, 0.01), point(Vec3::X * distance, 0.01)];
+				let mut bodies = [active(), Body { mass, pinned: true, ..active() }];
+				run(config(), &mut points, &[], &mut bodies, None, 1);
+				points[0].position.x
+			};
+			let unit = pushed(1.);
+			assert!(unit < 0.);
+			assert!((pushed(3.) / unit - 3.).abs() < 1e-4);
+		}
 	}
 
 	/// Deterministic uniform values in 0..1.
