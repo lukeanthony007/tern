@@ -94,6 +94,21 @@ An update retains motion by id. Omit `pinned` to retain user pins; send
 `false` to release one, or `true` with changed coordinates to reposition it.
 Reduced motion pauses simulation without disabling manual movement.
 
+With `chart-spatial-info`, a named point can carry `label:{text,detail?,
+priority?,minZoom?}`. Zoom is relative to the fitted camera. The name
+appears at `minZoom` (default 1); hover or selection reveals it and its
+detail immediately. A segment's `label` names a relationship on hover
+or selection of either endpoint. Higher `priority` wins crowded space.
+Names and relationship labels take up to 128 UTF-8 bytes, details 512.
+
+To attach native controls, give the chart one regular child per `anchors`
+entry in order. Each entry names a `point` by id, with optional `width`
+(64–512, default 220), `height` (24–512, default 96), `minZoom` (default 0)
+and `show` (`selected` by default, `hover` or `always`). Use `selected`
+for interactive children so they stay open as the pointer moves. Zoom
+thresholds and priorities are numbers from 0 to 100. Send `anchors:[]`
+and remove the children to clear attachments.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

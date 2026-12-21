@@ -45,6 +45,20 @@ const STAR_DIAMETER: (f32, f32) = (3.0, 180.0);
 /// (`fs_star`).
 const STAR_BODY: f32 = 0.4;
 
+/// A point as drawn in a viewport: see [`Camera::mark`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Mark {
+	/// Center, CSS px from the viewport's top left.
+	pub(super) at:     Vec2,
+	/// Eye depth of the center.
+	pub(super) depth:  f32,
+	/// Drawn radius, CSS px: a solid's silhouette, a star's body.
+	pub(super) radius: f32,
+	/// World radius of a solid, which hides what lies behind it; 0 for a
+	/// star, which hides nothing.
+	pub(super) body:   f32,
+}
+
 /// Where the viewport looks from: a target, the camera's rotation (−Z
 /// ahead, +Y up) and its distance from the target, plus the fitted sphere
 /// the depth range follows. Copy it to keep a view to reset to.
@@ -230,6 +244,49 @@ impl Camera {
 		}
 		let per_px = 2.0 * depth * tan / size.y;
 		position + self.rotation * Vec3::new(delta.x, -delta.y, 0.0) * per_px
+	}
+
+	/// How much nearer than the fit the camera stands: 1 at the fit, 2 at
+	/// half its distance.
+	pub(super) fn zoom_ratio(&self) -> f32 {
+		self.fit / self.distance
+	}
+
+	/// Where `position` falls in a viewport `size` CSS px, CSS px from its
+	/// top left, and its eye depth. Not cut by the depth planes; None behind
+	/// the eye or for an unusable viewport.
+	pub(super) fn screen(&self, position: Vec3, size: Vec2) -> Option<(Vec2, f32)> {
+		let tan = tan_half_height(size)?;
+		let eye = self.rotation.conjugate() * (position - self.eye());
+		let depth = -eye.z;
+		if !(depth > 0.0) {
+			return None;
+		}
+		let ndc = Vec2::new(eye.x / (depth * tan * aspect(size)), eye.y / (depth * tan));
+		let at = Vec2::new((ndc.x + 1.0) * 0.5 * size.x, (1.0 - ndc.y) * 0.5 * size.y);
+		at.is_finite().then_some((at, depth))
+	}
+
+	/// How `p` is drawn in a viewport `size` CSS px. None where it is not
+	/// drawn, as [`Self::pick`] sees it: behind the eye, a solid's front or
+	/// a star's center cut by the depth planes, or a fully transparent star.
+	pub(super) fn mark(&self, p: &Point, size: Vec2) -> Option<Mark> {
+		let (at, depth) = self.screen(p.position, size)?;
+		let per_unit = size.y / (2.0 * tan_half_height(size)? * depth);
+		let (near, far) = self.planes();
+		match p.material {
+			Material::Solid => (near..=far).contains(&(depth - p.radius)).then(|| Mark {
+				at,
+				depth,
+				radius: p.radius * per_unit,
+				body: p.radius,
+			}),
+			Material::Star { .. } => (p.color.a() > 0 && (near..=far).contains(&depth)).then(|| {
+				let sprite =
+					(2.0 * STAR_SPRITE * p.radius * per_unit).clamp(STAR_DIAMETER.0, STAR_DIAMETER.1);
+				Mark { at, depth, radius: STAR_BODY * sprite * 0.5, body: 0.0 }
+			}),
+		}
 	}
 
 	/// Follow the new geometry's depth range without moving the viewer.
@@ -742,6 +799,34 @@ mod tests {
 		let n = ndc(&framed.view(size), points[0].position);
 		assert!(n.x.abs() < 1e-3 && n.y.abs() < 1e-3 && (0.0..=1.0).contains(&n.z), "{n}");
 		assert_eq!(framed.pick(&points, &named(2), size * 0.5, size), Some(0));
+	}
+
+	#[test]
+	fn marks_land_where_the_view_draws_them() {
+		let points = cloud();
+		let mut camera = Camera::fit(&points);
+		camera.orbit(Vec2::new(70.0, -40.0));
+		let size = Vec2::new(800.0, 500.0);
+		let view = camera.view(size);
+		for p in &points {
+			let mark = camera.mark(p, size).unwrap();
+			assert!(mark.at.distance(px(&view, p.position, size)) < 1e-2, "{mark:?}");
+			// A radius across the view spans the drawn radius.
+			let rim = p.position + camera.rotation * Vec3::X * p.radius;
+			let drawn = px(&view, rim, size).distance(mark.at);
+			assert!((drawn - mark.radius).abs() <= 0.05 * mark.radius + 1e-3, "{drawn} {mark:?}");
+			assert_eq!(mark.body, p.radius);
+		}
+		// At or behind the eye: not drawn.
+		let eye = camera.eye();
+		assert_eq!(camera.screen(eye + camera.rotation * Vec3::Z, size), None);
+		assert_eq!(camera.mark(&point(eye.x, eye.y, eye.z, 0.1), size), None);
+		let s = star(0.0, 0.0, 0.0, 0.001);
+		let tiny = camera.mark(&s, size).unwrap();
+		assert_eq!(tiny.body, 0.0);
+		assert!(tiny.radius >= STAR_BODY * STAR_DIAMETER.0 * 0.5 - 1e-6);
+		camera.zoom(4.0, size * 0.5, size);
+		assert!((camera.zoom_ratio() - 4.0).abs() < 1e-4);
 	}
 
 	#[test]

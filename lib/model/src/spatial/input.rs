@@ -296,6 +296,10 @@ impl Viewport {
 	pub(super) fn input(doc: &mut Document, ev: &mut Event) {
 		use EventKind as E;
 		let el = ev.current;
+		// A control in an anchor owns its own gestures and keyboard focus.
+		if ev.target != el {
+			return;
+		}
 		let Some(v) = doc.painted::<Self>(el) else {
 			return;
 		};
@@ -361,6 +365,7 @@ impl Viewport {
 		}
 		if !passive || action.is_some() {
 			doc.mark_paint(el);
+			Self::refresh_info(doc, el);
 		}
 		if let Some(action) = action {
 			doc.emit(el, action);
@@ -435,6 +440,43 @@ mod tests {
 			press(doc, Key::Escape);
 		}
 		doc.handle_input(InputEvent::PointerUp { x, y: 150.0, button, pointer, mods });
+	}
+
+	#[test]
+	fn selected_anchor_tracks_drag_and_releases_its_subtree_when_removed() {
+		let (mut doc, el) = mount();
+		let mut data = scene();
+		data.info.anchors.push(Anchor {
+			point:    0,
+			width:    84.0,
+			height:   32.0,
+			show:     Reveal::Selected,
+			min_zoom: 0.0,
+		});
+		assert!(Viewport::show(&mut doc, el, data));
+		let slot = Viewport::anchor_slots(&doc, el)[0];
+		let content = doc.create(Tag::Div);
+		doc.append(slot, content);
+		doc.update(10.0);
+		assert!(doc.has_class(slot, "spatial-hidden"));
+		gesture(&mut doc, 200.0, false, false);
+		assert!(!doc.has_class(slot, "spatial-hidden"));
+		let before = doc
+			.painted::<Viewport>(el)
+			.unwrap()
+			.place(Vec2::new(400., 300.), 1.0)[0]
+			.at;
+		gesture(&mut doc, 230.0, false, false);
+		let after = doc
+			.painted::<Viewport>(el)
+			.unwrap()
+			.place(Vec2::new(400., 300.), 1.0)[0]
+			.at;
+		assert!((after.x - before.x - 30.).abs() < 1.0);
+		press(&mut doc, Key::Escape);
+		assert!(doc.has_class(slot, "spatial-hidden"));
+		assert!(Viewport::show(&mut doc, el, scene()));
+		assert!(!doc.contains(content));
 	}
 
 	#[test]

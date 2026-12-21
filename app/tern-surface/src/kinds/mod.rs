@@ -107,6 +107,9 @@ pub enum Children {
 pub fn children(node: &Node) -> Children {
 	match node.kind() {
 		Kind::El => el::children(node),
+		Kind::Chart if node.props().get("kind").and_then(|k| k.as_str()) == Some("spatial") => {
+			Children::Own
+		},
 		// A tray places its cards itself, in its own order.
 		Kind::Col if crate::tray::is_tray(node) => Children::Own,
 		// The Tape draws its lanes and spans from their data, mounting none.

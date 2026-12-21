@@ -5,7 +5,9 @@
 mod camera;
 mod forces;
 mod geometry;
+mod info;
 mod input;
+mod placement;
 mod simulation;
 
 use std::{
@@ -13,6 +15,7 @@ use std::{
 	sync::Arc,
 };
 
+pub use info::{Anchor, Information, Label, Reveal};
 pub use input::Interaction;
 use simulation::Layout;
 pub use simulation::{Constraint, Simulation};
@@ -95,6 +98,8 @@ pub struct Scene {
 	pub simulation:  Option<Simulation>,
 	/// Empty or one entry per point, in point order.
 	pub constraints: Vec<Constraint>,
+	/// Optional projected names, relationships and component hosts.
+	pub info:        Information,
 }
 
 /// A scene mounted on one element. Its camera, drag and GPU resources have the
@@ -122,9 +127,13 @@ impl Painted for Viewport {
 	fn paint(&mut self, cx: &mut PaintCx<'_>) {
 		let rect = cx.content.raw();
 		if rect.w > 0.0 && rect.h > 0.0 {
-			let flying = self.step(cx.now, cx.doc.reduced_motion);
-			if self.simulate(cx.now, cx.doc.reduced_motion) || flying {
-				cx.request_frame();
+			// Annotated scenes advance before layout so native controls and
+			// geometry share a camera pose and a simulation step.
+			if self.scene.info.empty() {
+				let flying = self.step(cx.now, cx.doc.reduced_motion);
+				if self.simulate(cx.now, cx.doc.reduced_motion) || flying {
+					cx.request_frame();
+				}
 			}
 			if self.dirty {
 				self.highlight();
@@ -142,7 +151,7 @@ impl Viewport {
 	/// camera fits the new bounds; after navigation, reset fits the latest data.
 	/// Invalid geometry leaves the element alone.
 	pub fn show(doc: &mut Document, el: NodeId, mut scene: Scene) -> bool {
-		let Scene { ref points, ref segments, ref ids, simulation, ref constraints } = scene;
+		let Scene { ref points, ref segments, ref ids, simulation, ref constraints, .. } = scene;
 		let mut named = HashMap::new();
 		if !ids.is_empty() && ids.len() != points.len() {
 			return false;
@@ -167,7 +176,8 @@ impl Viewport {
 					}))) {
 			return false;
 		}
-		if points.is_empty()
+		if !scene.info.valid(&scene)
+			|| points.is_empty()
 			|| points.iter().any(|p| {
 				!p.position.is_finite()
 					|| p.position.abs().max_element() > 1.0e6
@@ -217,6 +227,7 @@ impl Viewport {
 					v.reset();
 				}
 			});
+			Self::mount_info(doc, el);
 			return true;
 		}
 		doc.set_painted(el, Self {
@@ -237,6 +248,7 @@ impl Viewport {
 			flight: None,
 			history: Vec::new(),
 		});
+		Self::mount_info(doc, el);
 		doc.set_attr(el, "tabindex", "0");
 		use EventKind as E;
 		for kind in [

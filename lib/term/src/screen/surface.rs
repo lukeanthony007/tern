@@ -64,7 +64,7 @@ const CREDITS: u64 = 2;
 /// Features the `hello` reply lists ([`Screen::surface_features`] leaves
 /// `tray` out while [`SurfaceEnv::no_tray`], and what the views cannot draw
 /// or report, [`Screen::set_surface_blind`]).
-const FEATURES: [&str; 23] = [
+const FEATURES: [&str; 24] = [
 	"blobs",
 	"settle",
 	"adopt",
@@ -88,6 +88,7 @@ const FEATURES: [&str; 23] = [
 	"chart-spatial-materials",
 	"chart-spatial-input",
 	"chart-spatial-simulation",
+	"chart-spatial-info",
 ];
 /// Chunk size of snapshot replay messages.
 const SNAPSHOT_CHUNK: usize = 60_000;

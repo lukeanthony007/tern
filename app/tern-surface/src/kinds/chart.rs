@@ -122,6 +122,7 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	}
 	let p = Props(node.props());
 	if p.str("kind") == Some("spatial") && m.version == Some(cx.doc().node_epoch(node)) {
+		anchors(cx, node, m);
 		return;
 	}
 	let ui = &mut *cx.ui;
@@ -184,7 +185,7 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		},
 		"line" | "area" => plot(ui, el, m, kind, p),
 		"scatter" => scatter(ui, el, m, p),
-		"spatial" => spatial(ui, el, m, p),
+		"spatial" => spatial(ui, el, m, p, node.children().len()),
 		_ => donut(ui, el, m, size, p),
 	}
 	m.fit = matches!(kind, "line" | "area" | "scatter").then_some(FitWhen {
@@ -201,6 +202,25 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		ui.add_class(sum, "sum");
 		text::render(ui, sum, &summary);
 		ui.append(el, sum);
+	}
+	if kind == "spatial" {
+		anchors(cx, node, m);
+	}
+}
+
+/// Each anchor is a regular child subtree, reconciled even when only
+/// its contents changed. Its placement belongs to the viewport.
+fn anchors(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted) {
+	if node.children().is_empty() {
+		return;
+	}
+	let Drawn::Spatial(stage) = *m.state::<Drawn>() else {
+		return;
+	};
+	let slots = stencil_model::spatial::Viewport::anchor_slots(cx.ui, stage).to_vec();
+	for (slot, id) in slots.into_iter().zip(node.children()) {
+		m.kids
+			.extend(cx.place_children(slot, std::slice::from_ref(id)));
 	}
 }
 
@@ -286,7 +306,7 @@ enum Drawn {
 
 /// Keep the painted child (and its camera) across scene updates. A different
 /// chart kind owns different children, so switching kinds drops the GPU node.
-fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>) {
+fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>, children: usize) {
 	use stencil_model::spatial::Viewport;
 	use stencil_ui::css::Property;
 
@@ -306,7 +326,9 @@ fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>) {
 	ui.style(stage)
 		.set(Property::Height, height)
 		.set(Property::Width, Length::Percent(100.0));
-	if !scene(p).is_some_and(|scene| Viewport::show(ui, stage, scene)) {
+	if !scene(p)
+		.is_some_and(|scene| scene.info.anchors.len() == children && Viewport::show(ui, stage, scene))
+	{
 		ui.remove(stage);
 		*drawn = Drawn::None;
 		let error = child(ui, el, Tag::Div, "spatial-error");
@@ -346,7 +368,9 @@ fn spatial_material(value: &Value) -> Option<stencil_model::spatial::Material> {
 /// entire update rather than shifting indices when a point is malformed.
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 	use stencil_math::Vec3;
-	use stencil_model::spatial::{Constraint, Point, Segment, Simulation};
+	use stencil_model::spatial::{
+		Anchor, Constraint, Information, Label, Point, Reveal, Segment, Simulation,
+	};
 	use stencil_ui::color::Rgba8;
 
 	let points = p.get("points")?.as_array()?;
@@ -380,6 +404,11 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 			Some(config.valid().then_some(config)?)
 		},
 	};
+	let mut info = Information::default();
+	let number = |props: Props<'_>, key: &str, fallback: f32| match props.get(key) {
+		Some(v) => Some(v.as_f64()? as f32),
+		None => Some(fallback),
+	};
 	let mut constraints = Vec::new();
 	let mut vertices = Vec::with_capacity(points.len());
 	let mut ids = Vec::new();
@@ -390,6 +419,28 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 				ids.resize(points.len(), None);
 			}
 			ids[vertices.len()] = Some(id.as_str()?.to_owned());
+		}
+		if let Some(raw) = point.get("label") {
+			let l = Props(raw.as_object()?);
+			if !l
+				.0
+				.keys()
+				.all(|k| matches!(k.as_str(), "text" | "detail" | "priority" | "minZoom"))
+			{
+				return None;
+			}
+			if info.labels.is_empty() {
+				info.labels.resize(points.len(), None);
+			}
+			info.labels[vertices.len()] = Some(Label {
+				text:     l.str("text")?.to_owned(),
+				detail:   match l.get("detail") {
+					Some(s) => Some(s.as_str()?.to_owned()),
+					None => None,
+				},
+				min_zoom: number(l, "minZoom", 1.0)?,
+				priority: number(l, "priority", 0.0)?,
+			});
 		}
 		if point.get("pinned").is_some() || point.get("cluster").is_some() {
 			if simulation.is_none() || point.str("id").is_none() {
@@ -430,12 +481,59 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		};
 		let ends = [index("from")?, index("to")?];
 		let color = Rgba8::parse_hex(line.str("color")?)?;
+		if let Some(caption) = line.get("label") {
+			if info.links.is_empty() {
+				info.links.resize(lines.len(), None);
+			}
+			info.links[segments.len()] = Some(caption.as_str()?.to_owned());
+		}
 		segments.push(Segment { ends, color });
 	}
 	if simulation.is_some() && ids.is_empty() {
 		return None;
 	}
-	Some(stencil_model::spatial::Scene { points: vertices, segments, ids, simulation, constraints })
+	if let Some(raw) = p.get("anchors") {
+		let list = raw.as_array()?;
+		if list.len() > 32 {
+			return None;
+		}
+		for value in list {
+			let a = Props(value.as_object()?);
+			if !a
+				.0
+				.keys()
+				.all(|k| matches!(k.as_str(), "point" | "width" | "height" | "show" | "minZoom"))
+			{
+				return None;
+			}
+			let name = a.str("point")?;
+			let point = ids.iter().position(|id| id.as_deref() == Some(name))?;
+			let show = match a.get("show") {
+				None => Reveal::Selected,
+				Some(v) => match v.as_str()? {
+					"always" => Reveal::Always,
+					"hover" => Reveal::Hover,
+					"selected" => Reveal::Selected,
+					_ => return None,
+				},
+			};
+			info.anchors.push(Anchor {
+				point,
+				show,
+				width: number(a, "width", 220.0)?,
+				height: number(a, "height", 96.0)?,
+				min_zoom: number(a, "minZoom", 0.0)?,
+			});
+		}
+	}
+	Some(stencil_model::spatial::Scene {
+		points: vertices,
+		segments,
+		ids,
+		simulation,
+		constraints,
+		info,
+	})
 }
 
 /// What a line or area chart is built for: another shape rebuilds it.
@@ -2208,6 +2306,36 @@ mod tests {
 
 	fn close(a: f64, b: f64) -> bool {
 		(a - b).abs() < 1e-9 * b.abs().max(1.0)
+	}
+
+	#[test]
+	fn spatial_anchors_follow_ids_and_keep_their_own_child_order() {
+		use serde_json::{Value, json};
+		use stencil_model::spatial::Reveal;
+
+		use super::{Props, scene};
+		let mut data = json!({
+			"points":[{"id":"west","x":-1,"y":0,"z":0,"radius":1,"color":"#abc"},
+				{"id":"east","x":1,"y":0,"z":0,"radius":1,"color":"#abc","label":{"text":"East","detail":"Two","minZoom":2}}],
+			"segments":[{"from":0,"to":1,"color":"#abc","label":"supports"}],
+			"anchors":[{"point":"east","show":"always"},{"point":"west","width":140}]
+		});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		let info = parse(&data).unwrap().info;
+		assert_eq!(info.anchors[0].point, 1);
+		assert!(info.anchors[0].show == Reveal::Always);
+		assert_eq!(info.anchors[1].point, 0);
+		assert!(info.anchors[1].show == Reveal::Selected);
+		assert_eq!(info.labels[1].as_ref().unwrap().min_zoom, 2.0);
+		assert_eq!(info.links[0].as_deref(), Some("supports"));
+		for bad in [
+			json!({"point":"lost"}),
+			json!({"point":"east","show":"sometimes"}),
+			json!({"point":"west","height":"20"}),
+		] {
+			data["anchors"][0] = bad;
+			assert!(parse(&data).is_none());
+		}
 	}
 
 	#[test]

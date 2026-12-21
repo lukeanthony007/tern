@@ -6,6 +6,49 @@
 
 /* ---------- button (kinds/button.rs): md 28px for bars, heads and forms; sm 22px inline */
 @scope (.sf-region, .sf-button, .sf-col, .sf-row, .sf-card, .sf-section, .sf-rule, .sf-badge, .sf-kbd, .sf-icon, .sf-stats, .sf-spinner, .sf-shimmer, .sf-elapsed, .sf-progress, .sf-rate, .sf-status, .sf-seg, .sf-toast, .sf-overlay, .sf-picker, .sf-prefs, .sf-chart, .sf-meter, .sf-effort, .sf-tool, .sf-checklist, .sf-agent, .sf-block) {
+	.sf-spatial {
+		position: relative;
+		overflow: hidden;
+	}
+	.spatial-anchor,
+	.spatial-label {
+		position: absolute;
+		box-sizing: border-box;
+		overflow: hidden;
+	}
+	.spatial-anchor {
+		display: flex;
+		flex-direction: column;
+		background: var(--pop-fill);
+		backdrop-filter: var(--pop-filter);
+		border-radius: var(--ctl-r);
+	}
+	.spatial-label {
+		pointer-events: none;
+		user-select: none;
+		padding: 2px 6px;
+		font: 500 12px/18px var(--sans);
+		color: var(--t1);
+		border-radius: var(--ctl-r);
+		background: color-mix(in oklab, var(--bg-2) 80%, transparent);
+	}
+	.spatial-name,
+	.spatial-detail {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.spatial-detail,
+	.spatial-link {
+		color: var(--t2);
+		font: 400 11px/16px var(--sans);
+	}
+	.spatial-link {
+		line-height: 18px;
+	}
+	.spatial-hidden {
+		display: none;
+	}
 	.sf-button {
 		flex: none;
 		display: inline-flex;
