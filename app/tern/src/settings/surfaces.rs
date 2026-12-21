@@ -154,10 +154,138 @@ fn valid_items(items: &[Item], depth: usize, budget: &mut usize) -> bool {
 	})
 }
 
+/// An application view, independent of the edge it occupies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum View {
+	/// Files under the focused local pane's working directory.
+	Explorer,
+	/// Tern sessions and their tabs.
+	Sessions,
+	/// Project documentation tree.
+	Docs,
+	/// Flat tab list.
+	Tabs,
+	/// Agent panes grouped by folder.
+	Agents,
+	/// Agent panes needing attention.
+	Inbox,
+}
+
+/// One edge of the desktop, including the views assigned to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sidebar {
+	/// Width in logical pixels.
+	pub width:   u16,
+	/// Span the full window instead of starting below the tab row.
+	pub window:  bool,
+	/// Reserve space in the frame.
+	pub visible: bool,
+	/// The selected view, even while hidden.
+	pub active:  View,
+	/// View menu in display order.
+	pub views:   Vec<View>,
+}
+
+/// Trailing title row controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tool {
+	/// Show the attention list on its assigned side.
+	Inbox,
+	/// Open the palette.
+	Search,
+	/// Open preferences.
+	Settings,
+	/// Show or hide the right sidebar.
+	SidebarRight,
+}
+
+/// Logical lengths from the selected wide layout, before interface zoom.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desktop {
+	/// Initial left column.
+	pub left:        Sidebar,
+	/// Initial right column.
+	pub right:       Sidebar,
+	/// Native changes relative to the declared sides. The original widths remain
+	/// the reset targets.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub saved:       Option<[Sidebar; 2]>,
+	/// Inset above the title row.
+	pub top:         u8,
+	/// Title row height.
+	pub thickness:   u8,
+	/// Square button size.
+	pub controls:    u8,
+	/// Button glyph size.
+	pub icon:        u8,
+	/// Separation between docked surfaces.
+	pub gap:         u8,
+	/// Padding at either end of the title row.
+	pub bar_inset:   u8,
+	/// Trailing controls in reading order.
+	pub end:         Vec<Tool>,
+	/// Window shade, in percent.
+	pub shade:       u8,
+	/// Pane shade, in percent.
+	pub block_shade: u8,
+}
+
+impl Desktop {
+	fn valid(&self) -> bool {
+		fn views(left: &Sidebar, right: &Sidebar) -> Option<u8> {
+			let mut seen = 0;
+			for side in [left, right] {
+				if !(128..=480).contains(&side.width) || !side.views.contains(&side.active) {
+					return None;
+				}
+				for &view in &side.views {
+					let bit = 1 << view as u8;
+					if seen & bit != 0 {
+						return None;
+					}
+					seen |= bit;
+				}
+			}
+			Some(seen)
+		}
+		let Some(all) = views(&self.left, &self.right) else {
+			return false;
+		};
+		self
+			.saved
+			.as_ref()
+			.is_none_or(|[left, right]| views(left, right) == Some(all))
+			&& (24..=64).contains(&self.thickness)
+			&& (20..=self.thickness).contains(&self.controls)
+			&& (12..=self.controls).contains(&self.icon)
+			&& self.top <= 24
+			&& self.gap <= 32
+			&& self.bar_inset <= self.gap
+			&& self.shade <= 100
+			&& self.block_shade <= 100
+			&& self.end.contains(&Tool::SidebarRight)
+			&& self
+				.end
+				.iter()
+				.enumerate()
+				.all(|(i, t)| !self.end[..i].contains(t))
+			&& (!self.end.contains(&Tool::Inbox) || all & (1 << View::Inbox as u8) != 0)
+	}
+}
+
 /// A strip surrounding or floating over the desktop stage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Surface {
+	/// Integrated tab row and two switchable sidebars. Owns all four edges.
+	Desktop {
+		/// Resolved desktop arrangement.
+		frame: Box<Desktop>,
+	},
 	/// A horizontal strip of three component groups.
 	Bar {
 		/// Top or bottom.
@@ -251,6 +379,7 @@ pub(crate) fn read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<Surface
 	let mut widgets = false;
 	let valid = list.len() <= 12
 		&& list.iter().all(|entry| match entry {
+			Surface::Desktop { frame } => list.len() == 1 && frame.valid(),
 			Surface::Bar { edge, start, center, end, padding, .. } => {
 				let mut budget = 64;
 				!edge.vertical()

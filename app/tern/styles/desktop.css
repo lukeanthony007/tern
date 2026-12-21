@@ -1,0 +1,93 @@
+@scope (html) {
+	html.lay-tiles.tn-desktop {
+		--ws-limit: calc(32vw / var(--tn-zoom, 1));
+		--ws-left: min(var(--ws-left-width, var(--ws-l)), var(--ws-limit));
+		--ws-right: min(var(--ws-right-width, var(--ws-r)), var(--ws-limit));
+		--ws-left-space: calc(var(--ws-left) + var(--ws-gap) - var(--ws-top));
+		--ws-right-space: calc(var(--ws-right) + var(--ws-gap) - var(--ws-top));
+		--ws-start: var(--ws-bar);
+		--ws-end: var(--ws-bar);
+		--ws-row: calc(var(--ws-top) + var(--ws-h) + var(--ws-top));
+		&:has(.ws-left.window:not(.folded)) { --ws-start: calc(var(--ws-left) + var(--ws-gap)); }
+		&:has(.ws-right.window:not(.folded)) { --ws-end: calc(var(--ws-right) + var(--ws-gap)); }
+		&:has(.ws-left.folded) { --ws-left-space: 0px; }
+		&:has(.ws-right.folded) { --ws-right-space: 0px; }
+		&.glass {
+			--bg-2: rgb(from color-mix(in srgb, var(--tn-bg-2), black var(--ws-shade)) r g b / var(--tn-panel-a));
+			.tn-stage .tn-pane:not(.pip, .glimpse) {
+				--bg-3: rgb(from color-mix(in srgb, var(--tv-bg), black var(--ws-block)) r g b / var(--tn-pane-a, 1));
+				--tn-card-edge: none;
+			}
+		}
+		#tabbar, .ws-leading, .ws-trailing {
+			top: var(--ws-top);
+			height: var(--ws-h);
+			bottom: auto;
+			align-items: center;
+		}
+		#tabbar {
+			left: calc(var(--ws-start) + var(--ws-btn) + 4px);
+			right: calc(var(--ws-end) + var(--ws-tools));
+		}
+		.ws-leading { left: var(--ws-start); }
+		.ws-trailing { right: var(--ws-end); gap: 4px; }
+		.ws-slot { display: flex; flex: none; }
+		.ws-button, .ws-view, .ws-tabs button {
+			display: flex;
+			align-items: center;
+			gap: 6px;
+			border-radius: var(--r-ctl);
+			color: var(--t2);
+			height: var(--ws-btn);
+			&:hover { background: var(--fill-2); color: var(--t1); }
+			&:active { background: var(--fill-3); }
+			.ico { width: var(--ws-icon); height: var(--ws-icon); flex: none; }
+			span { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; min-width: 0; height: 100%; align-content: center; }
+		}
+		.ws-button {
+			width: var(--ws-btn);
+			justify-content: center;
+			&.mirror .ico { transform: scaleX(-1); }
+		}
+		.ws-side {
+			top: var(--ws-row);
+			bottom: var(--ws-gap);
+			flex-direction: column;
+			&.window {
+				top: var(--ws-top);
+				padding-top: calc(var(--ws-h) + var(--ws-top));
+			}
+			&.folded { display: none; }
+		}
+		.ws-left { left: 0; width: var(--ws-left); }
+		.ws-right { right: 0; width: var(--ws-right); }
+		.ws-content, .ws-body, .ws-tabs {
+			display: flex;
+			flex-direction: column;
+			flex: 1;
+			min-height: 0;
+			overflow: hidden;
+		}
+		.ws-header {
+			flex: none;
+			display: flex;
+			height: 32px;
+			align-items: center;
+			justify-content: space-between;
+			padding: 0 6px;
+		}
+		.ws-view {
+			min-width: 0;
+			padding: 0 6px;
+			color: var(--t1);
+			.ico:last-child { width: 11px; height: 11px; }
+		}
+		.ws-tabs, .ws-body > .su-group {
+			overflow-y: auto;
+			scrollbar-width: thin;
+			padding: 0 6px;
+			button { flex: none; padding: 0 8px; }
+			button[aria-current=true] { background: var(--fill-3); color: var(--t1); }
+		}
+	}
+}

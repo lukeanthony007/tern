@@ -447,7 +447,7 @@ type Buttons = SmallVec<[(u64, NodeId); 16]>;
 
 /// Only the live buttons. A flight layer and its closing tabs don't take
 /// part in the next selection, roving focus or drag.
-fn buttons(app: &Tern) -> impl Iterator<Item = (u64, NodeId)> + '_ {
+fn buttons(app: &Tern) -> impl DoubleEndedIterator<Item = (u64, NodeId)> + '_ {
 	app.ui
 		.children(app.tabbar.tabs)
 		.iter()
@@ -1020,12 +1020,13 @@ pub fn escape_chrome(app: &mut Tern) -> bool {
 const CHROME: &str = "#tabbar,#widgetbar,#sidebar,.tn-head,.csd-ctl,.su-container,.tn-action-dock";
 
 /// Whether the keyboard moved focus to a shown window chrome control
-/// (Focus tab list, Tab): a press focuses one without `:focus-visible`.
+/// (Focus tab list, Tab). Separators also accept arrows after a press,
+/// which gives them focus without `:focus-visible`.
 pub fn keyed_on_chrome(app: &mut Tern) -> bool {
 	let Some(f) = app.ui.focused() else {
 		return false;
 	};
-	app.ui.matches(f, ":focus-visible")
+	(app.ui.has_class(f, "su-grip") || app.ui.matches(f, ":focus-visible"))
 		&& app.ui.closest(f, CHROME).is_some()
 		&& app.ui.rect(f).raw().w > 0.0
 }
@@ -1184,8 +1185,20 @@ pub fn follow(app: &mut Tern) {
 	}
 	let host = app.tabbar.tabs;
 	let at = app.ui.node(host).scroll;
-	let max = app.ui.max_scroll(host);
-	let more = [at.x > 0.5 || at.y > 0.5, max.x - at.x > 0.5 || max.y - at.y > 0.5];
+	// The last button's decorations can extend the scroll range without
+	// hiding any tab. Fade only where the buttons themselves are clipped.
+	let vertical = app.ui.has_class(app.ui.root(), "lay-rail");
+	let axis = usize::from(vertical);
+	let view = app.ui.client_size(host);
+	let end = at[axis] + if vertical { view.h } else { view.w };
+	let more = [
+		at[axis] > 0.5,
+		buttons(app).next_back().is_some_and(|(_, last)| {
+			let size = app.ui.box_size(last);
+			let edge = app.ui.offset_in(last, host)[axis] + if vertical { size.h } else { size.w };
+			edge > end + 0.5
+		}),
+	];
 	app.ui.toggle_class(host, "more-start", more[0]);
 	app.ui.toggle_class(host, "more-end", more[1]);
 }

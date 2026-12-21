@@ -4,6 +4,8 @@
 
 mod actions;
 mod components;
+#[cfg(native)]
+mod desktop;
 mod rail;
 
 use std::{fmt::Write as _, rc::Rc};
@@ -26,11 +28,16 @@ struct Mounted {
 
 pub(super) fn plan(app: &Tern) -> Option<&[Surface]> {
 	let plan = app.session.settings.surfaces.as_deref()?;
+	#[cfg(not(native))]
+	if matches!(plan, [Surface::Desktop { .. }]) {
+		return None;
+	}
 	(super::shell::layout(app) == Some(Layout::Tiles)).then_some(plan)
 }
 
 pub(super) fn tabs(plan: &[Surface]) -> Option<Edge> {
 	plan.iter().find_map(|s| match s {
+		Surface::Desktop { .. } => Some(Edge::Top),
 		Surface::Tabs { edge } => Some(*edge),
 		_ => None,
 	})
@@ -128,6 +135,11 @@ pub(super) fn sync(app: &mut Tern) {
 		app.ui.remove_sheet(SHEET);
 	}
 	app.ui.toggle_class(html, "tn-composed", next.is_some());
+	app.ui.toggle_class(
+		html,
+		"tn-desktop",
+		matches!(next.as_deref(), Some([Surface::Desktop { .. }])),
+	);
 	let Some(plan) = next else { return };
 	let mut frame = Frame {
 		insets: ["var(--su-head)".into(), "0px".into(), "0px".into(), "0px".into()],
@@ -156,11 +168,15 @@ pub(super) fn sync(app: &mut Tern) {
 	app.ui.toggle_class(
 		html,
 		"su-title",
-		matches!(plan.first(), Some(Surface::Tabs { edge: Edge::Top })),
+		matches!(plan.first(), Some(Surface::Tabs { edge: Edge::Top } | Surface::Desktop { .. })),
 	);
 	for overlay in [false, true] {
 		for (i, item) in plan.iter().enumerate() {
 			match *item {
+				#[cfg(native)]
+				Surface::Desktop { frame: ref desktop } if !overlay => {
+					desktop::mount(app, desktop, &mut frame, &mut bars, &mut widths);
+				},
 				Surface::Bar { edge, ref start, ref center, ref end, padding, size } if !overlay => {
 					let bar = components::node(&mut app.ui, body, "su-container su-bar");
 					app.ui.toggle_class(bar, "compact", size == Size::Compact);
@@ -200,7 +216,7 @@ pub(super) fn sync(app: &mut Tern) {
 					let size = format!("min(var({name}, {width}px), var(--su-limit))");
 					frame.container(app, rail, i, edge, &size, false, "");
 					if resizable {
-						rail::mount(&mut app.ui, rail, name.clone(), width, edge == Edge::Right);
+						rail::mount(&mut app.ui, rail, name.clone(), width, width, edge == Edge::Right);
 						widths.push(name);
 					}
 					bars.push(rail);
@@ -317,6 +333,48 @@ pub(super) fn sync(app: &mut Tern) {
 mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
+
+	#[test]
+	fn desktop_gives_folded_space_back_to_the_same_tab() {
+		let mut spec = serde_json::json!([{"kind":"desktop","frame":{
+			"top":6,"thickness":32,"gap":12,"bar_inset":4,"icon":16,"controls":28,
+			"shade":20,"block_shade":26,"end":["inbox","search","settings","sidebarRight"],
+			"left":{"width":201,"window":true,"visible":true,"active":"tabs","views":["tabs","sessions"]},
+			"right":{"width":215,"window":false,"visible":true,"active":"agents","views":["agents","inbox"]}
+		}}]);
+		let surfaces = crate::settings::surfaces::read(spec.clone())
+			.unwrap()
+			.unwrap();
+		let settings =
+			Settings { layout: Layout::Tiles, surfaces: Some(surfaces), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		assert_eq!((panel.x, panel.y, panel.w), (207.0, 38.0, 596.0));
+		let focus = app.session.focus_id();
+		let toggle = app.ui.query_all(".ws-leading button").unwrap()[0];
+		app.ui.click(toggle);
+		app.drain_deferred();
+		app.render();
+		app.ui.update(2000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		assert_eq!((panel.x, panel.w), (0.0, 803.0));
+		assert_eq!(app.session.focus_id(), focus);
+		app.ui.set_viewport(480.0, 600.0, 1.0);
+		app.ui.update(3000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		assert!(panel.w > 300.0);
+		app.ui.set_viewport(1024.0, 600.0, 1.0);
+		app.ui.update(4000.0);
+		assert_eq!(app.ui.rect(app.regions.panel).raw().w, 803.0);
+		let saved = serde_json::to_value(&app.session.settings.surfaces).unwrap();
+		assert_eq!(saved[0]["frame"]["saved"][0]["visible"], false);
+		assert_eq!(saved[0]["frame"]["saved"][1]["width"], 215);
+		spec[0]["frame"]["right"]["views"][1] = serde_json::json!("tabs");
+		assert!(crate::settings::surfaces::read(spec).unwrap().is_none());
+	}
 
 	#[test]
 	fn component_frames_follow_tabs_and_keep_the_stage_clear_of_docks_only() {
