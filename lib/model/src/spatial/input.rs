@@ -16,6 +16,10 @@ pub enum Interaction {
 	Pin(Vec<String>, bool),
 	/// Focused marker and framed group; an empty group returns to a prior view.
 	Focus(Option<String>, Vec<String>),
+	/// Repeated focus without adding a history entry.
+	Refocus(Option<String>, Vec<String>),
+	/// Returned to the fitted scene, clearing history.
+	Home,
 }
 
 #[derive(Clone, Copy)]
@@ -44,33 +48,7 @@ impl Drag {
 	}
 }
 
-pub(super) struct Flight {
-	from:  Camera,
-	to:    Camera,
-	start: f64,
-}
-
 impl Viewport {
-	pub(super) fn step(&mut self, now: f64, reduced: bool) -> bool {
-		let Some(flight) = &self.flight else {
-			return self.kinetic_step(now, reduced);
-		};
-		let t = ((now - flight.start) / 320.0).clamp(0.0, 1.0) as f32;
-		if reduced || t >= 1.0 {
-			self.camera = flight.to;
-			self.flight = None;
-			return false;
-		}
-		self.camera = flight.from.interpolate(flight.to, t * t * (3.0 - 2.0 * t));
-		true
-	}
-
-	fn fly(&mut self, to: Camera, now: f64, reduced: bool) {
-		self.flight = Some(Flight { from: self.camera, to, start: now });
-		self.step(now, reduced);
-		self.moved = true;
-	}
-
 	fn names(&self) -> Vec<String> {
 		self
 			.selected
@@ -121,19 +99,17 @@ impl Viewport {
 		} else {
 			self.selected.iter().copied().collect()
 		};
-		let to = self.camera.framed(&self.scene.points, &indices);
-		if self.history.len() == 32 {
-			self.history.remove(0);
+		let item = hit.and_then(|i| self.scene.ids[i].clone());
+		let names = indices
+			.iter()
+			.filter_map(|&i| self.scene.ids[i].clone())
+			.collect();
+		if self.target.as_ref().is_some_and(|t| t.indices == indices) {
+			return Interaction::Refocus(item, names);
 		}
-		self.history.push((self.camera, self.moved));
-		self.fly(to, now, reduced);
-		Interaction::Focus(
-			hit.and_then(|i| self.scene.ids[i].clone()),
-			indices
-				.iter()
-				.filter_map(|&i| self.scene.ids[i].clone())
-				.collect(),
-		)
+		let target = travel::Target { indices, padding: 1.0, follow: false };
+		self.direct(travel::Command::Frame(target, 320.0), now, reduced);
+		Interaction::Focus(item, names)
 	}
 
 	pub(super) fn position(&mut self, i: usize, pos: Vec3) {
@@ -172,7 +148,6 @@ impl Viewport {
 				}
 				if let Some(k) = &mut self.kinetics {
 					k.begin(at, ev.time);
-					self.flight = None;
 				}
 				let gesture = if ev.button == PointerButton::Secondary || ev.mods.shift {
 					Gesture::Orbit
@@ -205,6 +180,7 @@ impl Viewport {
 				pan = at - drag.last;
 				drag.last = at;
 				self.flight = None;
+				self.target = None;
 				match drag.gesture {
 					Gesture::Marker(i, start) => {
 						let delta = at - drag.start;
@@ -293,6 +269,7 @@ impl Viewport {
 					&& m.inertia > 0.0
 				{
 					self.flight = None;
+					self.target = None;
 					self.moved = true;
 					k.wheel(&mut self.camera, zoom, at, size, ev.time, m.inertia);
 					return self.hover(None);
@@ -329,10 +306,8 @@ impl Viewport {
 							self.cancel();
 							return self.hover(None);
 						}
-						if let Some((mut to, moved)) = self.history.pop() {
-							to.update_bounds(self.home);
-							self.fly(to, ev.time, reduced);
-							self.moved = moved;
+						if !self.history.is_empty() {
+							self.direct(travel::Command::Back(320.0), ev.time, reduced);
 							return Some(Interaction::Focus(None, vec![]));
 						}
 						return self.select(None, false);
@@ -341,7 +316,9 @@ impl Viewport {
 						let pinned = self.layout.as_mut()?.toggle(&self.selected);
 						return Some(Interaction::Pin(self.names(), pinned));
 					},
-					Key::Char('f' | 'F') => return Some(self.frame(None, ev.time, reduced)),
+					Key::Char('f' | 'F') if !self.selected.is_empty() => {
+						return Some(self.frame(None, ev.time, reduced));
+					},
 					Key::Left | Key::Char('a') => pan.x = 32.0,
 					Key::Right | Key::Char('d') => pan.x = -32.0,
 					Key::Up | Key::Char('w') => pan.y = 32.0,
@@ -354,10 +331,10 @@ impl Viewport {
 			_ => return None,
 		}
 		self.flight = None;
+		self.target = None;
 		if reset {
-			self.history.clear();
-			self.reset();
-			return (!self.scene.ids.is_empty()).then(|| Interaction::Focus(None, vec![]));
+			self.direct(travel::Command::Home(0.0), ev.time, reduced);
+			return (!self.scene.ids.is_empty()).then_some(Interaction::Home);
 		}
 		self.moved = true;
 		if zoom != 1.0 {
@@ -381,6 +358,9 @@ impl Viewport {
 			return;
 		};
 		let capture = v.drag.is_some();
+		if !capture && v.scene.pass_keys && ev.kind == E::KeyDown {
+			return;
+		}
 		if capture
 			&& matches!(ev.kind, E::Wheel | E::Magnify | E::KeyDown)
 			&& ev.key != Some(Key::Escape)
@@ -438,9 +418,12 @@ impl Viewport {
 		});
 		let action = v.handle(ev, at, size, doc.reduced_motion);
 		// Camera travel invalidates a stationary pointer's previous hit.
-		let leave = matches!(action, Some(Interaction::Focus(..)))
-			.then(|| v.hover(None))
-			.flatten();
+		let leave = matches!(
+			action,
+			Some(Interaction::Focus(..) | Interaction::Refocus(..) | Interaction::Home)
+		)
+		.then(|| v.hover(None))
+		.flatten();
 		drop(v);
 		if let Some(leave) = leave {
 			doc.emit(el, leave);
@@ -494,6 +477,86 @@ mod tests {
 		assert!(Viewport::show(&mut doc, el, scene()));
 		doc.update(0.0);
 		(doc, el)
+	}
+
+	fn directed(seq: u32, duration: f32, action: CameraAction) -> Scene {
+		Scene { camera: Some(CameraCue { seq, duration, action }), ..scene() }
+	}
+
+	fn right() -> CameraAction {
+		CameraAction::Frame { points: vec!["right".into()], padding: 1.6, follow: true }
+	}
+
+	#[test]
+	fn camera_survives_reorder_and_tracks_only_until_manual_navigation() {
+		let (mut doc, el) = mount();
+		let home = doc.painted::<Viewport>(el).unwrap().camera;
+		assert!(Viewport::show(&mut doc, el, directed(1, 600., right())));
+		{
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert!(v.step(300., false));
+			assert_ne!(v.camera, home);
+		}
+		let mut data = directed(1, 600., right());
+		data.points.swap(0, 2);
+		data.ids.swap(0, 2);
+		data.selection = Some(BTreeSet::from([0]));
+		assert!(Viewport::show(&mut doc, el, data));
+		{
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			assert_eq!(v.names(), ["right"]);
+			assert!(!v.step(600., false));
+			assert_eq!(v.camera, home.framed(&v.scene.points, &[0]).padded(1.6));
+			assert!(matches!(v.frame(None, 601., false), Interaction::Refocus(..)));
+			assert_eq!(v.history.len(), 1);
+			v.position(0, Vec3::new(0.5, 0.4, 0.0));
+			v.step(610., false);
+			assert_eq!(v.camera, home.framed(&v.scene.points, &[0]).padded(1.6));
+		}
+		doc.focus(el);
+		press(&mut doc, Key::Left);
+		let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+		let manual = v.camera;
+		v.position(0, Vec3::ZERO);
+		v.step(700., false);
+		assert_eq!(v.camera, manual);
+	}
+
+	#[test]
+	fn search_keeps_typing_and_arrow_keys_out_of_camera_controls() {
+		let (mut doc, el) = mount();
+		doc.focus(el);
+		assert!(Viewport::show(&mut doc, el, Scene { pass_keys: true, ..scene() }));
+		let home = doc.painted::<Viewport>(el).unwrap().camera;
+		press(&mut doc, Key::Char('a'));
+		press(&mut doc, Key::Right);
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().camera, home);
+		assert!(Viewport::show(&mut doc, el, scene()));
+		press(&mut doc, Key::Right);
+		assert_ne!(doc.painted::<Viewport>(el).unwrap().camera, home);
+	}
+
+	#[test]
+	fn camera_back_home_reduced_motion_and_invalid_targets() {
+		let (mut doc, el) = mount();
+		let home = doc.painted::<Viewport>(el).unwrap().camera;
+		doc.set_reduced_motion(true);
+		assert!(Viewport::show(&mut doc, el, directed(1, 5000., right())));
+		let focused = doc.painted::<Viewport>(el).unwrap().camera;
+		assert_ne!(focused, home);
+		let mut missing = directed(2, 1., right());
+		missing.ids[2] = None;
+		assert!(!Viewport::show(&mut doc, el, missing));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().camera, focused);
+		assert!(Viewport::show(&mut doc, el, directed(2, 100., CameraAction::Back)));
+		assert_eq!(doc.painted::<Viewport>(el).unwrap().camera, home);
+		doc.set_reduced_motion(false);
+		assert!(Viewport::show(&mut doc, el, directed(3, 0., right())));
+		assert!(Viewport::show(&mut doc, el, scene()));
+		assert!(Viewport::show(&mut doc, el, directed(3, 0., CameraAction::Home)));
+		let v = doc.painted::<Viewport>(el).unwrap();
+		assert_eq!(v.camera, home);
+		assert!(v.history.is_empty());
 	}
 
 	fn press(doc: &mut Document, key: Key) {

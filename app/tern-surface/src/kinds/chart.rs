@@ -94,6 +94,10 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 				Interaction::Focus(item, selected) => {
 					("spatial.focus", json!({ "item":item,"selected":selected }))
 				},
+				Interaction::Refocus(item, selected) => {
+					("spatial.focus", json!({ "item":item,"selected":selected,"pushed":false }))
+				},
+				Interaction::Home => ("spatial.focus", json!({"item":null,"selected":[],"reset":true})),
 				Interaction::Pin(selected, pinned) => {
 					("spatial.pin", json!({"selected":selected,"pinned":pinned}))
 				},
@@ -426,6 +430,57 @@ fn spatial_field(value: &Value, ids: &[Option<String>]) -> Option<stencil_model:
 	field.valid(ids).then_some(field)
 }
 
+/// Consume names after clouds have resolved them so a repeated target fails
+/// the same lookup as an unknown one.
+fn spatial_camera(
+	value: &Value,
+	mut named: std::collections::HashMap<&str, usize>,
+) -> Option<stencil_model::spatial::CameraCue> {
+	use stencil_model::spatial::{CameraAction, CameraCue};
+
+	let cue = Props(value.as_object()?);
+	let kind = cue.str("kind")?;
+	let seq = cue.get("seq")?.as_f64()?;
+	if !(1.0..=2147483647.0).contains(&seq) || seq.fract() != 0.0 {
+		return None;
+	}
+	let mut duration = 650.0;
+	let mut padding = 1.6;
+	let mut follow = false;
+	for (key, v) in cue.0 {
+		match key.as_str() {
+			"kind" | "seq" => {},
+			"duration" => duration = v.as_f64()?,
+			"points" if kind == "frame" => {},
+			"padding" if kind == "frame" => padding = v.as_f64()?,
+			"follow" if kind == "frame" => follow = v.as_bool()?,
+			_ => return None,
+		}
+	}
+	if !(0.0..=5000.0).contains(&duration) || !(1.0..=12.0).contains(&padding) {
+		return None;
+	}
+	let action = match kind {
+		"frame" => {
+			let targets = cue.get("points")?.as_array()?;
+			if targets.is_empty() || targets.len() > named.len() {
+				return None;
+			}
+			let mut points = Vec::with_capacity(targets.len());
+			for target in targets {
+				let id = target.as_str()?;
+				named.remove(id)?;
+				points.push(id.to_owned());
+			}
+			CameraAction::Frame { points, padding: padding as f32, follow }
+		},
+		"back" => CameraAction::Back,
+		"home" => CameraAction::Home,
+		_ => return None,
+	};
+	Some(CameraCue { seq: seq as u32, duration: duration as f32, action })
+}
+
 /// Bound both the input and its expanded mesh before allocating. Reject the
 /// entire update rather than shifting indices when a point is malformed.
 fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
@@ -633,11 +688,17 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		},
 	};
 	let mut atmosphere = Vec::with_capacity(clouds.len());
-	if !clouds.is_empty() {
-		let mut named = std::collections::HashMap::with_capacity(ids.len());
+	let camera = p.get("camera").filter(|v| !v.is_null());
+	let selection = p.get("selection").filter(|v| !v.is_null());
+	let mut named = std::collections::HashMap::new();
+	if !clouds.is_empty()
+		|| selection.is_some()
+		|| camera.is_some_and(|v| v.get("kind").and_then(Value::as_str) == Some("frame"))
+	{
+		named.reserve(ids.len());
 		for (index, id) in ids.iter().enumerate() {
 			if let Some(name) = id.as_deref()
-				&& named.insert(name, index).is_some()
+				&& (name.trim().is_empty() || name.len() > 128 || named.insert(name, index).is_some())
 			{
 				return None;
 			}
@@ -672,6 +733,25 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 			});
 		}
 	}
+	let selection = if let Some(value) = selection {
+		let list = value.as_array()?;
+		if list.len() > named.len() || list.len() > 8192 {
+			return None;
+		}
+		let mut selected = std::collections::BTreeSet::new();
+		for id in list {
+			if !selected.insert(*named.get(id.as_str()?)?) {
+				return None;
+			}
+		}
+		Some(selected)
+	} else {
+		None
+	};
+	let camera = match camera {
+		Some(value) => Some(spatial_camera(value, named)?),
+		None => None,
+	};
 	Some(stencil_model::spatial::Scene {
 		points: vertices,
 		segments,
@@ -682,6 +762,9 @@ fn scene(p: Props<'_>) -> Option<stencil_model::spatial::Scene> {
 		motion,
 		fields,
 		atmosphere,
+		camera,
+		selection,
+		pass_keys: p.flag("passKeys"),
 	})
 }
 
@@ -2540,6 +2623,104 @@ mod tests {
 		data["points"][0]["id"] = json!("hub");
 		data["simulation"] = Value::Null;
 		assert!(parse(&data).is_none(), "mass needs a simulation");
+	}
+
+	#[test]
+	fn spatial_camera_preserves_target_order_and_resolves_clouds_first() {
+		use serde_json::{Value, json};
+		use stencil_model::spatial::CameraAction;
+
+		use super::{Props, scene};
+		let mut data = json!({
+			"points":[
+				{"id":"sun","x":0,"y":0,"z":0,"radius":1,"color":"#abc"},
+				{"id":"earth","x":1,"y":0,"z":0,"radius":1,"color":"#abc"}
+			],
+			"atmosphere":[{"point":"sun","radius":2,"color":"#abc","density":1}]
+		});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap())).unwrap().camera;
+		assert!(parse(&data).is_none());
+		data["camera"] = Value::Null;
+		assert!(parse(&data).is_none());
+		data["camera"] = json!({"kind":"frame","seq":1,"points":["earth","sun"]});
+		let cue = parse(&data).unwrap();
+		assert_eq!((cue.seq, cue.duration), (1, 650.0));
+		let CameraAction::Frame { points, padding, follow } = cue.action else {
+			panic!()
+		};
+		assert_eq!(points, ["earth", "sun"]);
+		assert_eq!((padding, follow), (1.6, false));
+		data["atmosphere"] = json!([]);
+		data["camera"] = json!({"kind":"frame","seq":2147483647,"points":["sun"],
+			"padding":12,"follow":true,"duration":0});
+		let cue = parse(&data).unwrap();
+		assert_eq!((cue.seq, cue.duration), (2147483647, 0.0));
+		assert!(matches!(cue.action, CameraAction::Frame { padding: 12.0, follow: true, .. }));
+		data["camera"] = json!({"kind":"back","seq":2,"duration":5000});
+		let cue = parse(&data).unwrap();
+		assert_eq!(cue.duration, 5000.0);
+		assert!(matches!(cue.action, CameraAction::Back));
+		data["camera"] = json!({"kind":"home","seq":3});
+		assert!(matches!(parse(&data).unwrap().action, CameraAction::Home));
+		data["selection"] = json!(["earth"]);
+		let decoded = scene(Props(data.as_object().unwrap())).unwrap();
+		assert_eq!(decoded.selection.unwrap().into_iter().collect::<Vec<_>>(), [1]);
+		for invalid in [json!(["sun", "sun"]), json!(["other"]), json!(true)] {
+			data["selection"] = invalid;
+			assert!(scene(Props(data.as_object().unwrap())).is_none());
+		}
+	}
+
+	#[test]
+	fn spatial_camera_rejects_invalid_commands_and_ambiguous_targets() {
+		use serde_json::{Value, json};
+
+		use super::{Props, scene};
+		let mut data = json!({"points":[
+			{"id":"sun","x":0,"y":0,"z":0,"radius":1,"color":"#abc"},
+			{"id":"earth","x":1,"y":0,"z":0,"radius":1,"color":"#abc"}
+		]});
+		let parse = |v: &Value| scene(Props(v.as_object().unwrap()));
+		for bad in [
+			json!(false),
+			json!({}),
+			json!({"kind":"home"}),
+			json!({"seq":1}),
+			json!({"kind":"fly","seq":1}),
+			json!({"kind":"frame","seq":1}),
+			json!({"kind":"back","seq":1,"points":["sun"]}),
+			json!({"kind":"home","seq":1,"padding":1}),
+			json!({"kind":"home","seq":1,"follow":false}),
+		] {
+			data["camera"] = bad;
+			assert!(parse(&data).is_none(), "{data}");
+		}
+		let frame = json!({"kind":"frame","seq":1,"points":["sun"]});
+		for (key, bad) in [
+			("seq", json!(0)),
+			("seq", json!(1.5)),
+			("seq", json!(2147483648u64)),
+			("seq", json!("1")),
+			("points", json!([])),
+			("points", json!("sun")),
+			("points", json!(["sun", "sun"])),
+			("points", json!(["missing"])),
+			("points", json!([0])),
+			("padding", json!(0.99999999)),
+			("padding", json!(13)),
+			("duration", json!(-1)),
+			("duration", json!(5000.00001)),
+			("duration", json!(null)),
+			("follow", json!(1)),
+			("extra", json!(null)),
+		] {
+			data["camera"] = frame.clone();
+			data["camera"][key] = bad;
+			assert!(parse(&data).is_none(), "{data}");
+		}
+		data["camera"] = frame;
+		data["points"][1]["id"] = json!("sun");
+		assert!(parse(&data).is_none());
 	}
 
 	#[test]

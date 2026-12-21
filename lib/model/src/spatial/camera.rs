@@ -115,6 +115,21 @@ impl Camera {
 		Self { target: center.as_vec3(), distance, ..*self }
 	}
 
+	pub(super) fn padded(mut self, padding: f32) -> Self {
+		self.distance = (self.distance * padding).min(self.fit / ZOOM_RANGE.1);
+		self
+	}
+
+	/// Pull back during long lateral trips, never when simply changing zoom.
+	pub(super) fn travel(self, to: Self, t: f32) -> Self {
+		let u = t * t * t * (10.0 + t * (6.0 * t - 15.0));
+		let mut pose = self.interpolate(to, u.clamp(0.0, 1.0));
+		let span = self.target.distance(to.target);
+		let lift = (span - self.distance.min(to.distance) * 0.25).max(0.0);
+		pose.distance = (pose.distance + lift * 4.0 * u * (1.0 - u)).min(pose.fit / ZOOM_RANGE.1);
+		pose
+	}
+
 	/// The view `t` of the way from this one to `to`: target, depth range
 	/// and bounds blend linearly, distance and fit geometrically (so zoom
 	/// feels even) and rotation along the shorter arc, kept exactly when

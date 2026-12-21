@@ -11,6 +11,7 @@ mod input;
 mod motion;
 mod placement;
 mod simulation;
+mod travel;
 
 use std::{
 	collections::{BTreeSet, HashMap},
@@ -29,6 +30,7 @@ use stencil_math::{Vec2, Vec3};
 use stencil_ui::{
 	Document, Event, EventKind, Key, NodeId, PaintCx, Painted, PointerButton, ScrollPhase,
 };
+pub use travel::{CameraAction, CameraCue};
 
 use self::camera::Camera;
 use crate::{Model, ModelNode, ModelState};
@@ -108,6 +110,12 @@ pub struct Cloud {
 /// a decorative scene; otherwise one optional unique name per point.
 #[derive(Default)]
 pub struct Scene {
+	/// Leave keys to the surrounding application, for example during search.
+	pub pass_keys:   bool,
+	/// A one-shot camera command, keyed independently of geometry updates.
+	pub camera:      Option<CameraCue>,
+	/// Override the current selection without simulating a click.
+	pub selection:   Option<BTreeSet<usize>>,
 	/// World-space markers.
 	pub points:      Vec<Point>,
 	/// Connections indexed into `points`.
@@ -141,7 +149,8 @@ pub struct Viewport {
 	layout:    Option<Layout>,
 	drag:      Option<input::Drag>,
 	kinetics:  Option<Box<motion::Kinetics>>,
-	flight:    Option<input::Flight>,
+	flight:    Option<travel::Flight>,
+	target:    Option<travel::Target>,
 	history:   Vec<(Camera, bool)>,
 	hover:     Option<usize>,
 	selected:  BTreeSet<usize>,
@@ -157,8 +166,7 @@ impl Painted for Viewport {
 			// Annotated scenes advance before layout so native controls and
 			// geometry share a camera pose and a simulation step.
 			if self.scene.info.empty() {
-				let flying = self.step(cx.now, cx.doc.reduced_motion);
-				if self.simulate(cx.now, cx.doc.reduced_motion) || flying {
+				if self.advance(cx.now, cx.doc.reduced_motion) {
 					cx.request_frame();
 				}
 			}
@@ -208,7 +216,9 @@ impl Viewport {
 					}))) {
 			return false;
 		}
-		if scene.motion.is_some_and(|m| !m.valid())
+		if scene.selection.as_ref().is_some_and(|s| {
+			s.len() > 8192 || s.iter().any(|&i| !ids.get(i).is_some_and(Option::is_some))
+		}) || scene.motion.is_some_and(|m| !m.valid())
 			|| scene.atmosphere.len() > 32768
 			|| scene.atmosphere.iter().any(|c| {
 				!ids.get(c.point).is_some_and(Option::is_some)
@@ -230,6 +240,20 @@ impl Viewport {
 		{
 			return false;
 		}
+		let previous = doc
+			.painted::<Self>(el)
+			.and_then(|v| v.scene.camera.as_ref().map(|c| c.seq));
+		let command = match &scene.camera {
+			Some(cue) => {
+				let Some(command) = cue.resolve(&named) else {
+					return false;
+				};
+				(previous != Some(cue.seq)).then_some(command)
+			},
+			None => None,
+		};
+		let now = doc.now;
+		let reduced = doc.reduced_motion;
 		let mut layout = Layout::new(&scene);
 		let retained = doc.painted::<Self>(el).map(|old| {
 			if let Some(layout) = &mut layout {
@@ -243,12 +267,16 @@ impl Viewport {
 			let hover = old
 				.hover
 				.and_then(|i| named.get(old.scene.ids[i].as_deref()?).copied());
-			(selected, hover)
+			let target = old
+				.target
+				.as_ref()
+				.and_then(|t| t.remap(&old.scene.ids, &named));
+			(selected, hover, target)
 		});
 		let home = Camera::fit(&scene.points);
 		let model =
 			geometry::build(&scene.points, &scene.segments, &scene.atmosphere, layout.is_some());
-		if let Some((selected, hover)) = retained {
+		if let Some((selected, hover, target)) = retained {
 			doc.update_painted::<Self, _>(el, |v| {
 				v.kinetics = scene.motion.map(|_| Box::default());
 				v.scene = scene;
@@ -256,23 +284,32 @@ impl Viewport {
 				v.model = model;
 				v.look = Arc::default();
 				v.drag = None;
-				v.flight = None;
+				if v.target.is_some() && target.is_none() {
+					v.flight = None;
+					v.moved = false;
+				}
+				v.target = target;
 				v.hover = hover;
-				v.selected = selected;
+				v.selected = v.scene.selection.take().unwrap_or(selected);
 				v.displaced.clear();
 				v.painted.clear();
 				v.dirty = hover.is_some() || !v.selected.is_empty();
 				v.home = home;
-				if v.moved {
+				if v.moved || v.flight.is_some() {
 					v.camera.update_bounds(home);
 				} else {
 					v.reset();
 				}
+				if let Some(command) = command {
+					v.direct(command, now, reduced);
+				}
 			});
 			Self::mount_info(doc, el);
+			Self::refresh_info(doc, el);
 			return true;
 		}
-		doc.set_painted(el, Self {
+		let selection = scene.selection.take().unwrap_or_default();
+		let mut viewport = Self {
 			model,
 			node: ModelNode::new(),
 			look: Arc::default(),
@@ -284,13 +321,18 @@ impl Viewport {
 			scene,
 			layout,
 			hover: None,
-			selected: BTreeSet::new(),
+			dirty: !selection.is_empty(),
+			selected: selection,
 			displaced: BTreeSet::new(),
 			painted: BTreeSet::new(),
-			dirty: false,
 			flight: None,
+			target: None,
 			history: Vec::new(),
-		});
+		};
+		if let Some(command) = command {
+			viewport.direct(command, now, reduced);
+		}
+		doc.set_painted(el, viewport);
 		Self::mount_info(doc, el);
 		doc.observe_reduced_motion(el, |doc, el, _| {
 			Self::refresh_info(doc, el);

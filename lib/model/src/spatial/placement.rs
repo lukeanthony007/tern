@@ -344,6 +344,13 @@ impl Board {
 			if !self.fits(r) {
 				continue;
 			}
+			// Controls must not jump across the star as background markers drift
+			// past. Keep the first legal berth; only passive labels compete for
+			// clear sky.
+			if matches!(kind, Kind::Anchor(_)) {
+				best = Some(r);
+				break;
+			}
 			let covered = self
 				.markers
 				.iter()

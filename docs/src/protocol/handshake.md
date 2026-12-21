@@ -92,6 +92,29 @@ units on release. Persist moved positions in the next update. Ctrl/Command-click
 toggles membership, F frames the selection, Escape returns to the prior view,
 and Home fits the whole scene. Unnamed points remain scenery.
 
+`chart-spatial-camera` also accepts `selection`: distinct point ids to
+highlight without a click. An empty array clears selection; omit or send
+null to retain it. `spatial.focus` carries `reset:true` when the user clears
+history and `pushed:false` when focusing the same target adds no entry.
+Use `passKeys:true` while typing or walking search results to let the
+application handle keys instead of orbiting, panning or resetting the view.
+
+With `chart-spatial-camera`, send a `camera` command to change the view:
+
+- `{"kind":"frame","seq":1,"points":["sun","earth"]}` fits 1–8192 distinct
+  point ids in the scene. Optional `padding` sets the space around the group
+  (1–12, default 1.6). Set `follow:true` to keep tracking the group after
+  arrival until the user navigates manually. It defaults to `false`.
+- `{"kind":"back","seq":2}` returns to the previous view.
+- `{"kind":"home","seq":3}` fits the whole scene.
+
+Each command takes an optional `duration` in milliseconds (0–5000, default
+650). Zero or reduced motion changes the view immediately. Other keys are
+rejected. Change `seq` (an integer from 1 to 2147483647) to issue another
+command. Redrawing with the same `seq` won't replay it. Omit `camera` or
+send `null` to issue no command and let the next command reuse that number.
+Neither needs the feature.
+
 With `chart-spatial-simulation`, set `simulation:{}` to lay out named points
 by their links. Omit it or set it to `null` for authored positions. The
 optional coefficients are `spacing` (0.001–10000 world units, default 1),

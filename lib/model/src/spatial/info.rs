@@ -190,8 +190,7 @@ impl Viewport {
 		let Some(mut v) = doc.painted_mut::<Self>(el) else {
 			return false;
 		};
-		let flying = v.step(doc.now, doc.reduced_motion);
-		let moving = v.simulate(doc.now, doc.reduced_motion) || flying;
+		let moving = v.advance(doc.now, doc.reduced_motion);
 		let placed = v.place(Vec2::new(size.w, size.h), scale);
 		let info = &v.scene.info;
 		let mut used = 0;
