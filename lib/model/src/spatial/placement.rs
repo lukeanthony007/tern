@@ -72,7 +72,7 @@ pub(super) enum Kind {
 impl Viewport {
 	/// The overlays to show over a viewport `size` px at `scale` px per CSS
 	/// px, in priority order.
-	pub(super) fn place(&self, size: Vec2, scale: f32) -> Vec<Placed> {
+	pub(super) fn place(&self, size: Vec2, scale: f32, visible: &[bool]) -> Vec<Placed> {
 		let view = size / scale;
 		if !(scale > 0.0 && view.is_finite() && view.x > 0.0 && view.y > 0.0) {
 			return Vec::new();
@@ -81,6 +81,7 @@ impl Viewport {
 			camera: &self.camera,
 			points: &self.scene.points,
 			constellation: self.scene.constellation.is_some(),
+			visible,
 			segments: &self.scene.segments,
 			info: &self.scene.info,
 			hover: self.hover,
@@ -95,6 +96,7 @@ impl Viewport {
 
 /// One placement: the scene as seen, in CSS px.
 struct Frame<'a> {
+	visible:       &'a [bool],
 	constellation: bool,
 	camera:        &'a Camera,
 	points:        &'a [Point],
@@ -124,6 +126,9 @@ impl Frame<'_> {
 		// Prefer a clear patch of sky, even beside a star whose name is
 		// not yet revealed. Keep candidate scoring bounded on large graphs.
 		for (i, label) in self.info.labels.iter().enumerate() {
+			if self.constellation {
+				break;
+			}
 			if label.is_some()
 				&& let Some(m) = self.shown(i)
 			{
@@ -170,7 +175,11 @@ impl Frame<'_> {
 				break;
 			}
 			if let (Some(m), Some(Some(label))) = (m, self.info.labels.get(i)) {
-				board.label(i, label, m, !self.constellation);
+				if self.constellation {
+					board.star(i, label, m, true, true);
+				} else {
+					board.label(i, label, m, true);
+				}
 			}
 		}
 		if !self.constellation {
@@ -195,7 +204,7 @@ impl Frame<'_> {
 					&& let Some(m) = self.shown(i)
 					&& seen.insert(i)
 				{
-					board.label(i, label, &m, false);
+					board.star(i, label, &m, false, self.was_visible(i));
 					if seen.len() == 24 {
 						break;
 					}
@@ -205,6 +214,10 @@ impl Frame<'_> {
 			self.overview(&mut board, zoom);
 		}
 		board.placed
+	}
+
+	fn was_visible(&self, i: usize) -> bool {
+		self.visible.get(i).copied().unwrap_or(true)
 	}
 
 	fn active(&self, i: usize) -> bool {
@@ -303,7 +316,12 @@ impl Frame<'_> {
 			.enumerate()
 			.filter_map(|(i, label)| {
 				let label = label.as_ref()?;
-				if zoom < label.min_zoom || self.active(i) {
+				let threshold = if self.constellation && !self.was_visible(i) {
+					label.min_zoom * 1.04
+				} else {
+					label.min_zoom
+				};
+				if zoom < threshold || self.active(i) {
 					return None;
 				}
 				Some((label, i, self.shown(i)?))
@@ -312,7 +330,13 @@ impl Frame<'_> {
 		let order = |a: &(&Label, usize, Mark), b: &(&Label, usize, Mark)| -> Ordering {
 			b.0.priority
 				.total_cmp(&a.0.priority)
-				.then(a.2.depth.total_cmp(&b.2.depth))
+				.then_with(|| {
+					if self.constellation {
+						self.was_visible(b.1).cmp(&self.was_visible(a.1))
+					} else {
+						a.2.depth.total_cmp(&b.2.depth)
+					}
+				})
 				.then(a.1.cmp(&b.1))
 		};
 		if ranked.len() > ATTEMPTS {
@@ -325,12 +349,11 @@ impl Frame<'_> {
 				return;
 			}
 			if !self.hidden(i, &m) {
-				board.label(
-					i,
-					label,
-					&m,
-					!self.constellation && zoom >= DETAIL_ZOOM.max(label.min_zoom * 2.0),
-				);
+				if self.constellation {
+					board.star(i, label, &m, false, self.was_visible(i));
+				} else {
+					board.label(i, label, &m, zoom >= DETAIL_ZOOM.max(label.min_zoom * 2.0));
+				}
 			}
 		}
 	}
@@ -351,6 +374,29 @@ struct Board {
 }
 
 impl Board {
+	/// Keep a name attached to the right of its star, not the emptiest
+	/// patch of sky on this frame. A hidden name needs extra clearance
+	/// to return, so grazing a neighbour doesn't flicker at the boundary.
+	fn star(&mut self, i: usize, label: &Label, m: &Mark, active: bool, visible: bool) {
+		if self.texts >= TEXT_CAP {
+			return;
+		}
+		let size = text_box(&label.text, None);
+		let offset = if active { (reach(m) + GAP).max(8.) } else { 8. };
+		let at = m.at + Vec2::new(offset, -size.y * 0.5);
+		if active {
+			self.first(Kind::Label(i, false), [at, Vec2::new(m.at.x - offset - size.x, at.y)], size);
+			return;
+		}
+		if !visible {
+			let margin = Vec2::splat(5.);
+			if !self.fits(Rect { min: at - margin, max: at + size + margin }) {
+				return;
+			}
+		}
+		self.first(Kind::Label(i, false), [at], size);
+	}
+
 	/// Places the label of point `i` beside `m`, with its detail line when
 	/// `detail` and there is room, else without.
 	fn label(&mut self, i: usize, label: &Label, m: &Mark, detail: bool) {
@@ -640,6 +686,7 @@ mod tests {
 				selected: &self.selected,
 				view: VIEW,
 				constellation: false,
+				visible: &[],
 				scale,
 				occluders: OnceCell::new(),
 			}
@@ -694,6 +741,46 @@ mod tests {
 		assert_eq!(doubled.len(), placed.len());
 		for (a, b) in placed.iter().zip(&doubled) {
 			assert_eq!((a.kind, a.at * 2.0, a.size * 2.0), (b.kind, b.at, b.size));
+		}
+	}
+
+	#[test]
+	fn constellation_names_stay_attached_through_pan_orbit_and_depth_crossings() {
+		let mut points = corners();
+		points.extend([point(0., 0., 0., 0.1), point(0., 0., 0.2, 0.1)]);
+		for point in &mut points[2..] {
+			point.material = Material::Star { glow: 1., core: 1., falloff: 5. };
+		}
+		let mut scene = Case::new(points);
+		scene.info.labels = vec![None, None, label("Atlas", 1., 0.), label("Dev", 1., 0.)];
+		let mut visible = [true; 4];
+		for step in 0..20 {
+			scene.camera.orbit(Vec2::new(1., 0.5));
+			scene.camera.pan(Vec2::new(1., -0.5), VIEW);
+			scene.points[3].position.z = if step % 2 == 0 { 0.2 } else { -0.2 };
+			let placed = Frame {
+				camera:        &scene.camera,
+				points:        &scene.points,
+				segments:      &[],
+				info:          &scene.info,
+				hover:         None,
+				selected:      &scene.selected,
+				view:          VIEW,
+				constellation: true,
+				visible:       &visible,
+				scale:         1.,
+				occluders:     OnceCell::new(),
+			}
+			.place();
+			assert_eq!(placed.len(), 1);
+			assert_eq!(placed[0].kind, Kind::Label(2, false));
+			let mark = scene
+				.camera
+				.screen(scene.points[2].position, VIEW)
+				.unwrap()
+				.0;
+			assert_eq!(placed[0].at.x, mark.x + 8.);
+			visible[3] = false;
 		}
 	}
 

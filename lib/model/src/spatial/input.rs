@@ -324,6 +324,10 @@ impl Viewport {
 							);
 							return self.hover(None);
 						}
+						// A camera drag ending over a star isn't a hover gesture.
+						if drag.moved && self.scene.constellation.is_some() {
+							return self.hover(None);
+						}
 						return self.hover(self.pick(at, size));
 					},
 				}
@@ -1040,13 +1044,13 @@ mod tests {
 		let before = doc
 			.painted::<Viewport>(el)
 			.unwrap()
-			.place(Vec2::new(400., 300.), 1.0)[0]
+			.place(Vec2::new(400., 300.), 1.0, &[])[0]
 			.at;
 		gesture(&mut doc, 230.0, false, false);
 		let after = doc
 			.painted::<Viewport>(el)
 			.unwrap()
-			.place(Vec2::new(400., 300.), 1.0)[0]
+			.place(Vec2::new(400., 300.), 1.0, &[])[0]
 			.at;
 		assert!((after.x - before.x - 30.).abs() < 1.0);
 		press(&mut doc, Key::Escape);

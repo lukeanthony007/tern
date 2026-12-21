@@ -94,6 +94,7 @@ impl Information {
 
 #[derive(Default)]
 struct Overlay {
+	visible: Vec<bool>,
 	labels:  Vec<Row>,
 	slots:   Vec<NodeId>,
 	refresh: bool,
@@ -142,6 +143,7 @@ impl Viewport {
 			return;
 		};
 		let mut overlay = old.unwrap_or_default();
+		overlay.visible.clear();
 		for row in &mut overlay.labels {
 			row.key = None;
 		}
@@ -192,7 +194,11 @@ impl Viewport {
 			return false;
 		};
 		let moving = v.advance(doc.now, doc.reduced_motion);
-		let placed = v.place(Vec2::new(size.w, size.h), scale);
+		let placed = v.place(Vec2::new(size.w, size.h), scale, &overlay.visible);
+		if v.scene.constellation.is_some() {
+			overlay.visible.resize(v.scene.points.len(), false);
+			overlay.visible.fill(false);
+		}
 		let info = &v.scene.info;
 		let mut used = 0;
 		let mut shown = 0u32;
@@ -205,6 +211,9 @@ impl Viewport {
 					continue;
 				},
 			};
+			if !link && !overlay.visible.is_empty() {
+				overlay.visible[i] = true;
+			}
 			if used == overlay.labels.len() {
 				overlay.labels.push(Row::default());
 			}
