@@ -122,7 +122,24 @@ impl Layout {
 		old: &Viewport,
 		same_network: bool,
 	) {
-		let Some(previous) = &old.layout else { return };
+		let Some(previous) = &old.layout else {
+			// Frozen views retain world positions but have no integrator.
+			// Resume those stars at rest instead of replaying the initial
+			// expansion.
+			if let Some(alpha) = &mut self.alpha
+				&& old.scene.constellation.is_some()
+				&& old
+					.scene
+					.ids
+					.iter()
+					.flatten()
+					.any(|id| named.contains_key(id.as_str()))
+			{
+				*alpha = 0.05;
+				self.framed = true;
+			}
+			return;
+		};
 		self.framed = previous.alpha.is_some() && previous.framed;
 		if same_network && self.alpha.is_some() && previous.alpha.is_some() {
 			self.alpha = previous.alpha;
@@ -407,6 +424,27 @@ mod tests {
 		assert_eq!(layout.remaining, LIMIT);
 		layout.settle_held(&mut scene, Some(0));
 		assert_eq!(scene.points[0].position, settled);
+	}
+
+	#[test]
+	fn resuming_a_frozen_network_keeps_its_layout_and_camera() {
+		let mut doc = Document::new();
+		let el = doc.create(Tag::Div);
+		doc.append(doc.body(), el);
+		let mut frozen = scene();
+		frozen.simulation = None;
+		frozen.points[0].position = Vec3::new(32., 0., 0.);
+		frozen.points[1].position = -frozen.points[0].position;
+		assert!(Viewport::show(&mut doc, el, frozen));
+		let camera = doc.painted::<Viewport>(el).unwrap().camera;
+		assert!(Viewport::show(&mut doc, el, scene()));
+		let mut view = doc.painted_mut::<Viewport>(el).unwrap();
+		view.advance(0., false);
+		view.advance(17., false);
+		assert!((view.scene.points[0].position.x - 32.).abs() < 2.);
+		let size = Vec2::new(640., 480.);
+		assert_eq!(view.camera.screen(Vec3::X, size), camera.screen(Vec3::X, size));
+		assert!(view.flight.is_none());
 	}
 
 	#[test]
