@@ -2133,15 +2133,12 @@ impl Views {
 		self.hear(event);
 	}
 
-	/// Whether a chat tray's cards ([`View::tray_focused`]) or an unfolded
-	/// agent's head, where a reveal put the keyboard
-	/// ([`View::thread_focused`]), have the keyboard: both keep it from the
-	/// pane and pass on the keys they leave alike.
+	/// A spatial chart, a chat tray's cards or an unfolded agent's head
+	/// holds navigation keys and forwards unhandled keys to the pane.
 	pub fn tray_focused(&self, ui: &Document) -> bool {
-		self
-			.mounted
-			.iter()
-			.any(|m| m.view.tray_focused(ui) || m.view.thread_focused(ui))
+		self.mounted.iter().any(|m| {
+			m.view.tray_focused(ui) || m.view.thread_focused(ui) || m.view.spatial_focused(ui)
+		})
 	}
 
 	/// Gives the keyboard to a view's shown Work Tape

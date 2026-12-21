@@ -31,6 +31,8 @@ pub mod i18n;
 mod markdown;
 mod model;
 mod render;
+/// Interactive point and segment scenes with a perspective camera.
+pub mod spatial;
 mod stage;
 mod walk;
 

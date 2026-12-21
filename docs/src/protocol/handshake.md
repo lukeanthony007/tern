@@ -59,6 +59,13 @@ session option `@tern-tsp` while it does. Inside tmux (`TMUX` set):
 
 ## Reply
 
+The Style fork advertises `chart-spatial` when `chart` accepts `kind:"spatial"`.
+Check for this feature rather than assuming every terminal with charts can draw 3D.
+Pass `points` with world coordinates `x`, `y`, `z`, positive `radius` and hex
+`color`; optional `segments` have zero-based `from`, `to` and hex `color`.
+Use `grow:1` in a bounded column or set `height` in pixels. Drag to pan,
+right-drag to orbit, scroll to zoom toward the pointer and double-click to fit.
+
 ```json
 {"r":"hello","v":1,"term":"tern","ver":"0.4.3",
  "kinds":["col","row","card","section","rule","spacer","text","md","code","diff","ansi","math",

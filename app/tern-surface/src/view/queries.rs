@@ -87,6 +87,12 @@ impl Prompts {
 	}
 }
 
+fn spatial_focused(st: &State, ui: &stencil_ui::Document) -> bool {
+	ui.focused().is_some_and(|el| {
+		ui.has_class(el, "sf-spatial") && ui.ancestors(el).any(|a| st.regions.contains(&a))
+	})
+}
+
 impl View {
 	/// This view's `.sf-main` region. Host work scoped to this mount belongs
 	/// here, not on the containing grid or a cover shared by several views.
@@ -365,6 +371,11 @@ impl View {
 		kinds::work::thread_focused(&self.st.borrow(), ui)
 	}
 
+	/// A clicked spatial chart holds navigation keys until focus leaves it.
+	pub fn spatial_focused(&self, ui: &stencil_ui::Document) -> bool {
+		spatial_focused(&self.st.borrow(), ui)
+	}
+
 	/// Whether an unhandled key belongs to the live grid's composer rather
 	/// than a widget in another view or an unrelated text field.
 	pub fn forwards_keys(ui: &stencil_ui::Document, grid: NodeId, live: &Surface) -> bool {
@@ -372,7 +383,9 @@ impl View {
 			return false;
 		};
 		let st = state.borrow();
-		crate::tray::focused(&st, ui) || kinds::work::thread_focused(&st, ui)
+		crate::tray::focused(&st, ui)
+			|| kinds::work::thread_focused(&st, ui)
+			|| spatial_focused(&st, ui)
 	}
 
 	/// Resolve ←← at the grid receiving the key. Focus can return to the

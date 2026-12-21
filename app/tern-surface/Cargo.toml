@@ -30,6 +30,7 @@ stencil-input.workspace = true
 stencil-kit.workspace = true
 stencil-markdown-view.workspace = true
 stencil-math.workspace = true
+stencil-model.workspace = true
 stencil-media.workspace = true
 stencil-markdown = { workspace = true, features = ["editor"] }
 stencil-svg.workspace = true
@@ -53,8 +54,6 @@ stencil-cfg.workspace = true
 [dev-dependencies]
 stencil-checkout.workspace = true
 sha2.workspace = true
-# surface-render: the model fences chat fixtures hold.
-stencil-model.workspace = true
 # The theme and the product overlay its sheets' --ink-pen comes from.
 stencil-theme-geist.workspace = true
 # The examples' documents load local url() images.

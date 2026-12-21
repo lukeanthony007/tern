@@ -100,6 +100,9 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		});
 	}
 	let p = Props(node.props());
+	if p.str("kind") == Some("spatial") && m.version == Some(cx.doc().node_epoch(node)) {
+		return;
+	}
 	let ui = &mut *cx.ui;
 	let kind: &'static str = match p.str("kind") {
 		Some("bars") => "bars",
@@ -108,6 +111,7 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		Some("area") => "area",
 		Some("donut") => "donut",
 		Some("scatter") => "scatter",
+		Some("spatial") => "spatial",
 		_ => "heatmap",
 	};
 	let size: &'static str = match p.str("size") {
@@ -159,6 +163,7 @@ pub fn render_chart(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 		},
 		"line" | "area" => plot(ui, el, m, kind, p),
 		"scatter" => scatter(ui, el, m, p),
+		"spatial" => spatial(ui, el, m, p),
 		_ => donut(ui, el, m, size, p),
 	}
 	m.fit = matches!(kind, "line" | "area" | "scatter").then_some(FitWhen {
@@ -185,7 +190,7 @@ pub fn fit(cx: &mut Cx<'_>, m: &mut Mounted) {
 	match m.state::<Drawn>() {
 		Drawn::Plot(d) => fit_plot(&mut *cx.ui, d),
 		Drawn::Scatter(d) => fit_scatter(&mut *cx.ui, d),
-		Drawn::None | Drawn::Donut(_) | Drawn::Bars(_) => {},
+		Drawn::None | Drawn::Donut(_) | Drawn::Bars(_) | Drawn::Spatial(_) => {},
 	}
 }
 
@@ -255,6 +260,78 @@ enum Drawn {
 	Donut(Donut),
 	Bars(Bars),
 	Scatter(Scatter),
+	Spatial(NodeId),
+}
+
+/// Keep the painted child (and its camera) across scene updates. A different
+/// chart kind owns different children, so switching kinds drops the GPU node.
+fn spatial(ui: &mut Document, el: NodeId, m: &mut Mounted, p: Props<'_>) {
+	use stencil_model::spatial::Viewport;
+	use stencil_ui::css::Property;
+
+	let drawn = m.state::<Drawn>();
+	let stage = match drawn {
+		Drawn::Spatial(stage) if ui.contains(*stage) => *stage,
+		_ => {
+			clear_el(ui, el);
+			let stage = child(ui, el, Tag::Div, "sf-spatial");
+			*drawn = Drawn::Spatial(stage);
+			stage
+		},
+	};
+	let height = p
+		.num("height")
+		.map_or(Length::Percent(100.0), |h| Length::Px(h.clamp(64.0, 2048.0) as f32));
+	ui.style(stage)
+		.set(Property::Height, height)
+		.set(Property::Width, Length::Percent(100.0));
+	if !scene(p).is_some_and(|(points, lines)| Viewport::show(ui, stage, &points, &lines)) {
+		ui.remove(stage);
+		*drawn = Drawn::None;
+		let error = child(ui, el, Tag::Div, "spatial-error");
+		ui.set_text(error, "Invalid spatial scene");
+	}
+}
+
+/// Bound both the input and its expanded mesh before allocating. Reject the
+/// entire update rather than shifting indices when a point is malformed.
+fn scene(
+	p: Props<'_>,
+) -> Option<(Vec<stencil_model::spatial::Point>, Vec<stencil_model::spatial::Segment>)> {
+	use stencil_math::Vec3;
+	use stencil_model::spatial::{Point, Segment};
+	use stencil_ui::color::Rgba8;
+
+	let points = p.get("points")?.as_array()?;
+	let lines = match p.get("segments") {
+		Some(value) => value.as_array()?.as_slice(),
+		None => &[],
+	};
+	if points.is_empty() || points.len() > 8192 || lines.len() > 32768 {
+		return None;
+	}
+	let mut vertices = Vec::with_capacity(points.len());
+	for entry in points {
+		let point = Props(entry.as_object()?);
+		let position =
+			Vec3::new(point.num("x")? as f32, point.num("y")? as f32, point.num("z")? as f32);
+		let color = Rgba8::parse_hex(point.str("color")?)?;
+		let radius = point.num("radius")? as f32;
+		vertices.push(Point { position, color, radius });
+	}
+	let mut segments = Vec::with_capacity(lines.len());
+	for entry in lines {
+		let line = Props(entry.as_object()?);
+		let index = |key| {
+			u32::try_from(line.get(key)?.as_u64()?)
+				.ok()
+				.filter(|&i| (i as usize) < vertices.len())
+		};
+		let ends = [index("from")?, index("to")?];
+		let color = Rgba8::parse_hex(line.str("color")?)?;
+		segments.push(Segment { ends, color });
+	}
+	Some((vertices, segments))
 }
 
 /// What a line or area chart is built for: another shape rebuilds it.
