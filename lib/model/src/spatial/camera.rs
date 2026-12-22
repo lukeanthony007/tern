@@ -402,6 +402,20 @@ impl Camera {
 		self.distance = distance;
 	}
 
+	/// Translate both eye and aim in camera space. Unlike zoom, forward
+	/// travel can cross the plane of the current target.
+	pub(super) fn fly(&mut self, direction: Vec3, seconds: f32) {
+		let speed = self.distance.clamp(self.fit * 0.06, self.fit) * 0.45;
+		self.target += self.rotation * direction * (seconds * speed);
+	}
+
+	/// Turn around the eye, not around a distant point in the graph.
+	pub(super) fn look(&mut self, delta: Vec2) {
+		let eye = self.eye();
+		self.orbit(delta);
+		self.target += eye - self.eye();
+	}
+
 	/// The eye's position.
 	fn eye(&self) -> Vec3 {
 		self.target + self.rotation * Vec3::Z * self.distance
@@ -601,6 +615,18 @@ mod tests {
 		assert!(crossed);
 		assert!(camera.eye().distance(start) < 1e-3 * camera.distance, "{}", camera.eye());
 		assert!(up(&camera).distance(start_up) < 1e-4);
+	}
+
+	#[test]
+	fn steering_rotates_about_the_eye_and_forward_travel_follows_the_new_heading() {
+		let mut camera = Camera::fit_constellation(&[]);
+		let eye = camera.eye();
+		camera.look(Vec2::new(120., -20.));
+		assert!(camera.eye().distance(eye) < 1e-4);
+		let heading = (camera.target - camera.eye()).normalize();
+		camera.fly(Vec3::NEG_Z, 0.5);
+		assert!((camera.eye() - eye).normalize().dot(heading) > 0.9999);
+		assert!(camera.eye().x > 0.);
 	}
 
 	#[test]

@@ -189,6 +189,7 @@ pub struct Viewport {
 	scene:     Scene,
 	layout:    Option<Layout>,
 	drag:      Option<input::Drag>,
+	pilot:     input::Pilot,
 	kinetics:  Option<Box<motion::Kinetics>>,
 	flight:    Option<travel::Flight>,
 	target:    Option<travel::Target>,
@@ -207,6 +208,9 @@ impl Painted for Viewport {
 			// Annotated scenes advance before layout so native controls and
 			// geometry share a camera pose and a simulation step.
 			if self.scene.info.empty() {
+				if !cx.doc.window_focused() {
+					self.pilot = Default::default();
+				}
 				if self.advance(cx.now, cx.doc.reduced_motion) {
 					cx.request_frame();
 				}
@@ -359,6 +363,9 @@ impl Viewport {
 				v.model = model;
 				v.look = Arc::default();
 				v.drag = None;
+				if v.scene.pass_keys || v.scene.constellation.is_none() {
+					v.pilot = Default::default();
+				}
 				if v.target.is_some() && target.is_none() {
 					v.flight = None;
 					v.moved = false;
@@ -408,6 +415,7 @@ impl Viewport {
 			home,
 			moved: false,
 			drag: None,
+			pilot: Default::default(),
 			kinetics: (scene.motion.is_some() || scene.constellation.is_some()).then(Box::default),
 			scene,
 			layout,
@@ -443,6 +451,8 @@ impl Viewport {
 			E::Wheel,
 			E::Magnify,
 			E::KeyDown,
+			E::KeyUp,
+			E::FocusOut,
 		] {
 			doc.on_event(el, kind, Self::input);
 		}

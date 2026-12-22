@@ -41,6 +41,47 @@ pub(super) struct Drag {
 	buttons: u8,
 }
 
+/// Held movement keys belong to the focused viewport, not the panel worker.
+/// Integrate elapsed time rather than operating-system key repeats.
+#[derive(Default)]
+pub(super) struct Pilot {
+	keys: u8,
+	last: f64,
+	fast: bool,
+}
+
+impl Pilot {
+	const A: u8 = 2;
+	const D: u8 = 8;
+	const S: u8 = 4;
+	const W: u8 = 1;
+
+	fn key(ev: &Event) -> u8 {
+		match ev.key_press().map(|p| p.latin_key().lowercase()) {
+			Some(Key::Char('w')) => Self::W,
+			Some(Key::Char('a')) => Self::A,
+			Some(Key::Char('s')) => Self::S,
+			Some(Key::Char('d')) => Self::D,
+			_ => 0,
+		}
+	}
+
+	pub(super) fn active(&self) -> bool {
+		self.keys != 0
+	}
+
+	pub(super) fn advance(&mut self, camera: &mut Camera, now: f64) {
+		let dt = (now - self.last).clamp(0., 100.) as f32 * 0.001;
+		self.last = now;
+		if dt == 0. || !self.active() {
+			return;
+		}
+		let held = |bit| f32::from(u8::from(self.keys & bit != 0));
+		let local = Vec3::new(held(Self::D) - held(Self::A), 0., held(Self::S) - held(Self::W));
+		camera.fly(local.normalize_or_zero(), if self.fast { dt * 3. } else { dt });
+	}
+}
+
 const PAN: u8 = 1;
 const TURN: u8 = 2;
 const DOLLY: u8 = 4;
@@ -189,6 +230,9 @@ impl Viewport {
 				} else {
 					Gesture::Pan
 				};
+				if matches!(gesture, Gesture::Marker(..)) {
+					self.pilot = Pilot::default();
+				}
 				self.drag = Some(Drag {
 					gesture,
 					start: at,
@@ -221,7 +265,9 @@ impl Viewport {
 						self.target = None;
 					}
 					self.moved = true;
-					let camera = if !reduced
+					let flying = self.pilot.active();
+					let camera = if !flying
+						&& !reduced
 						&& self.scene.motion.is_none()
 						&& let Some(k) = &mut self.kinetics
 					{
@@ -233,10 +279,14 @@ impl Viewport {
 						camera.pan(pan, size);
 					}
 					if buttons & TURN != 0 || shift_turn {
-						camera.orbit(
-							pan * (std::f32::consts::TAU
-								/ (size.y.max(1.) * stencil_mesh::orbit::RADIANS_PER_PX)),
-						);
+						let turn = pan
+							* (std::f32::consts::TAU
+								/ (size.y.max(1.) * stencil_mesh::orbit::RADIANS_PER_PX));
+						if flying {
+							camera.look(turn);
+						} else {
+							camera.orbit(turn);
+						}
 					}
 					if buttons & DOLLY != 0 {
 						camera.zoom((-pan.y * 0.005).exp().clamp(0.1, 10.0), size * 0.5, size);
@@ -439,7 +489,8 @@ impl Viewport {
 			return (!self.scene.ids.is_empty()).then_some(Interaction::Home);
 		}
 		self.moved = true;
-		let camera = if !reduced
+		let camera = if !self.pilot.active()
+			&& !reduced
 			&& self.scene.constellation.is_some()
 			&& self.scene.motion.is_none()
 			&& matches!(ev.kind, E::Wheel | E::Magnify)
@@ -470,6 +521,64 @@ impl Viewport {
 			return;
 		};
 		let capture = v.drag.is_some();
+		if ev.kind == E::FocusOut {
+			let active = v.pilot.active();
+			drop(v);
+			if active {
+				doc.painted_mut::<Self>(el).unwrap().pilot = Pilot::default();
+			}
+			return;
+		}
+		if matches!(ev.kind, E::KeyDown | E::KeyUp) && v.scene.constellation.is_some() {
+			let down = ev.kind == E::KeyDown;
+			let key = Pilot::key(ev);
+			let held = v.pilot.keys & key != 0;
+			let shift = v.pilot.active() && ev.key.and_then(Key::modifier).is_some_and(|m| m.shift);
+			let start = down
+				&& key != 0
+				&& !v.scene.pass_keys
+				&& !ev.mods.primary
+				&& !ev.mods.secondary
+				&& !ev.mods.alt
+				&& v.drag.and_then(|drag| drag.marker()).is_none();
+			if shift || held || start {
+				drop(v);
+				if !shift {
+					ev.prevent();
+					ev.stop();
+				}
+				if down && held {
+					return;
+				}
+				let mut v = doc.painted_mut::<Self>(el).unwrap();
+				let view = &mut *v;
+				view.pilot.advance(&mut view.camera, ev.time);
+				if shift {
+					view.pilot.fast = down;
+					return;
+				}
+				if down {
+					view.flight = None;
+					view.target = None;
+					view.moved = true;
+					if let Some(k) = &mut view.kinetics {
+						k.interrupt();
+					}
+					view.pilot.keys |= key;
+				} else {
+					view.pilot.keys &= !key;
+				}
+				view.pilot.fast = ev.mods.shift;
+				let leave = view.hover(None);
+				drop(v);
+				if let Some(action) = leave {
+					doc.emit(el, action);
+				}
+				doc.mark_paint(el);
+				Self::refresh_info(doc, el);
+				return;
+			}
+		}
 		if !capture && v.scene.pass_keys && ev.kind == E::KeyDown {
 			return;
 		}
@@ -808,6 +917,75 @@ mod tests {
 		v.handle(&event, size * 0.5 + Vec2::new(20.0, 10.0), size, false);
 		v.step(120.0, false);
 		assert_eq!(v.camera, orbited.tracked(v.scene.points[2].position));
+	}
+
+	#[test]
+	fn diagonal_travel_is_normalized_and_shift_triples_speed() {
+		let home = Camera::fit_constellation(&[]);
+		let size = Vec2::new(400., 300.);
+		let depth = |camera: Camera| camera.screen(Vec3::ZERO, size).unwrap().1;
+		let distance = |keys, fast| {
+			let mut camera = home;
+			Pilot { keys, fast, last: 0. }.advance(&mut camera, 100.);
+			depth(home) - depth(camera)
+		};
+		let straight = distance(Pilot::W, false);
+		assert!(straight > 0.);
+		assert!((distance(Pilot::W | Pilot::A, false) * 2f32.sqrt() - straight).abs() < 1e-4);
+		assert!((distance(Pilot::W, true) - straight * 3.).abs() < 1e-4);
+		assert_eq!(distance(Pilot::W | Pilot::S, false), 0.);
+	}
+
+	#[test]
+	fn held_wasd_translates_until_release_and_stops_on_focus_loss_or_search() {
+		let (mut doc, el) = mount();
+		let graph = |pass_keys| Scene {
+			pass_keys,
+			constellation: Some(Constellation {
+				charges: vec![-10.; 3],
+				springs: vec![Spring { distance: 16., strength: 1. }],
+				range:   100.,
+				stars:   0,
+			}),
+			..scene()
+		};
+		assert!(Viewport::show(&mut doc, el, graph(false)));
+		doc.focus(el);
+		let size = Vec2::new(400., 300.);
+		let sample = |doc: &mut Document, now| {
+			let mut v = doc.painted_mut::<Viewport>(el).unwrap();
+			v.advance(now, false);
+			v.camera.screen(Vec3::ZERO, size).unwrap()
+		};
+		let (center, depth) = sample(&mut doc, 0.);
+		press(&mut doc, Key::Char('w'));
+		press(&mut doc, Key::Char('d'));
+		let (at, near) = sample(&mut doc, 100.);
+		assert!(at.x < center.x && near < depth);
+		assert!(sample(&mut doc, 200.).1 < near);
+		for c in ['d', 'w'] {
+			doc.handle_input(InputEvent::KeyUp {
+				key:      Key::Char(c),
+				mods:     Modifiers::default(),
+				physical: Default::default(),
+			});
+		}
+		let stopped = sample(&mut doc, 300.);
+		assert_eq!(sample(&mut doc, 400.), stopped);
+		press(&mut doc, Key::Char('s'));
+		press(&mut doc, Key::Char('a'));
+		let backward = sample(&mut doc, 500.);
+		assert!(backward.0.x > stopped.0.x && backward.1 > stopped.1);
+		doc.blur();
+		doc.dispatch_pending();
+		assert_eq!(sample(&mut doc, 600.), backward);
+		doc.focus(el);
+		assert!(Viewport::show(&mut doc, el, graph(true)));
+		let search = sample(&mut doc, 700.);
+		for (i, c) in ['w', 'a', 's', 'd'].into_iter().enumerate() {
+			press(&mut doc, Key::Char(c));
+			assert_eq!(sample(&mut doc, 800. + i as f64 * 100.), search);
+		}
 	}
 
 	#[test]

@@ -193,6 +193,9 @@ impl Viewport {
 		let Some(mut v) = doc.painted_mut::<Self>(el) else {
 			return false;
 		};
+		if !doc.window_focused() {
+			v.pilot = Default::default();
+		}
 		let moving = v.advance(doc.now, doc.reduced_motion);
 		let placed = v.place(Vec2::new(size.w, size.h), scale, &overlay.visible);
 		if v.scene.constellation.is_some() {

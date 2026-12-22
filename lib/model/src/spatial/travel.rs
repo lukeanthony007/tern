@@ -116,6 +116,10 @@ impl Flight {
 impl Viewport {
 	pub(super) fn advance(&mut self, now: f64, reduced: bool) -> bool {
 		let moving = self.simulate(now, reduced);
+		if self.pilot.active() {
+			self.pilot.advance(&mut self.camera, now);
+			return true;
+		}
 		self.step(now, reduced) || moving
 	}
 
@@ -176,6 +180,7 @@ impl Viewport {
 	}
 
 	pub(super) fn direct(&mut self, command: Command, now: f64, reduced: bool) {
+		self.pilot = Default::default();
 		let (to, moved, target, duration) = match command {
 			Command::Frame(target, ms) => {
 				if self.history.len() == 32 {

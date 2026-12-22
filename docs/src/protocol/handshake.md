@@ -104,6 +104,11 @@ to centre an id at the current zoom. A `constellation` object takes one `charges
 entry per point (−10000 to 0), one `springs` entry per segment (`distance` and
 `strength` 0–10000), a charge `range` (0.001–1000000) and a decorative `stars`
 count (0–4096). Supply `simulation:{}` for a cooling layout, omit to freeze.
+In a focused constellation, hold W/S to fly forward/back and A/D to strafe.
+Shift increases speed. Right-drag while flying to steer, or right-drag
+without movement keys to orbit. The arrow keys still pan. `passKeys`
+hands the keyboard back to the application for text entry.
+
 Continuous `fields` are incompatible. Use `spatialLayer` on rows or columns
 to place `tools`, `summary` or `inspector` over a `stage` container.
 
