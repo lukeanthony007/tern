@@ -1604,8 +1604,8 @@ impl Doc for Tern {
 			// for it any longer.
 			self.input.paste_held = None;
 		}
-		// A screen block's grabbed pointer: its motion, presses and scrolls
-		// are the host's.
+		// Relative motion belongs to its screen grab or graph viewport;
+		// graph buttons still reach the document's pointer capture.
 		#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 		if super::screen::locked_event(self, event) {
 			return true;
@@ -2192,7 +2192,7 @@ impl Tern {
 			super::browser::sync(self);
 			super::automation::sync(self, host);
 			super::windows::sync(self, host);
-			// The pointer lock of a grab, the full screen of a screen block.
+			// A screen grab or graph's pointer lock; a screen block's full screen.
 			#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 			super::screen::host_sync(self, host);
 			// A click on an agent's notification brings this window, the one

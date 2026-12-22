@@ -86,6 +86,26 @@ const PAN: u8 = 1;
 const TURN: u8 = 2;
 const DOLLY: u8 = 4;
 
+// Native relative motion and ordinary drags use the same window-point scale.
+fn steer(camera: &mut Camera, delta: Vec2, size: Vec2, buttons: u8, flying: bool) {
+	if buttons & PAN != 0 {
+		camera.pan(delta, size);
+	}
+	if buttons & TURN != 0 {
+		// One viewport height of travel is a complete turn.
+		let turn =
+			delta * (std::f32::consts::TAU / (size.y.max(1.) * stencil_mesh::orbit::RADIANS_PER_PX));
+		if flying {
+			camera.look(turn);
+		} else {
+			camera.orbit(turn);
+		}
+	}
+	if buttons & DOLLY != 0 {
+		camera.zoom((-delta.y * 0.005).exp().clamp(0.1, 10.0), size * 0.5, size);
+	}
+}
+
 fn button_mask(button: PointerButton) -> u8 {
 	match button {
 		PointerButton::Primary => PAN,
@@ -258,10 +278,11 @@ impl Viewport {
 				drag.last = at;
 				self.flight = None;
 				if self.scene.constellation.is_some() && drag.marker().is_none() {
-					let buttons = drag.buttons;
-					let shift_turn = matches!(drag.gesture, Gesture::Orbit) && ev.mods.shift;
-					let panning = buttons & PAN != 0 && !shift_turn;
-					if panning || !self.target.as_ref().is_some_and(|t| t.track) {
+					let mut buttons = drag.buttons;
+					if matches!(drag.gesture, Gesture::Orbit) && ev.mods.shift {
+						buttons = (buttons & !PAN) | TURN;
+					}
+					if buttons & PAN != 0 || !self.target.as_ref().is_some_and(|t| t.track) {
 						self.target = None;
 					}
 					self.moved = true;
@@ -275,22 +296,7 @@ impl Viewport {
 					} else {
 						&mut self.camera
 					};
-					if panning {
-						camera.pan(pan, size);
-					}
-					if buttons & TURN != 0 || shift_turn {
-						let turn = pan
-							* (std::f32::consts::TAU
-								/ (size.y.max(1.) * stencil_mesh::orbit::RADIANS_PER_PX));
-						if flying {
-							camera.look(turn);
-						} else {
-							camera.orbit(turn);
-						}
-					}
-					if buttons & DOLLY != 0 {
-						camera.zoom((-pan.y * 0.005).exp().clamp(0.1, 10.0), size * 0.5, size);
-					}
+					steer(camera, pan, size, buttons, flying);
 					return self.hover(None);
 				}
 				match drag.gesture {
@@ -510,6 +516,55 @@ impl Viewport {
 		self.hover(None)
 	}
 
+	/// The focused viewport requesting native relative motion, if any.
+	pub fn pointer_lock(doc: &Document) -> Option<NodeId> {
+		let el = doc.focused()?;
+		(doc.window_focused()
+			&& doc.painted::<Self>(el)?.steering()
+			&& doc.is_attached(el)
+			&& doc.box_size(el).h > 0.)
+			.then_some(el)
+	}
+
+	/// Native travel in window points. Leave the absolute drag anchor where
+	/// the pointer was locked so returning to ordinary orbit has no jump.
+	pub fn pointer_delta(doc: &mut Document, el: NodeId, dx: f32, dy: f32) {
+		if Self::pointer_lock(doc) != Some(el) {
+			return;
+		}
+		let bounds = doc.box_size(el);
+		let size = Vec2::new(bounds.w, bounds.h);
+		let mut v = doc.painted_mut::<Self>(el).unwrap();
+		let drag = v.drag.as_mut().unwrap();
+		drag.moved = true;
+		let buttons = drag.buttons;
+		steer(&mut v.camera, Vec2::new(dx, dy), size, buttons, true);
+		drop(v);
+		// Flight already projects labels on every frame, not every mouse report.
+		doc.mark_paint(el);
+	}
+
+	/// The compositor revoked a lock. Require a fresh gesture to acquire it
+	/// again.
+	pub fn pointer_unlocked(doc: &mut Document, el: NodeId) {
+		if !doc.contains(el) {
+			return;
+		}
+		let Some(mut v) = doc.painted_mut::<Self>(el) else {
+			return;
+		};
+		if !v.steering() {
+			return;
+		}
+		v.cancel();
+		v.pilot = Pilot::default();
+		drop(v);
+		doc.set_cursor(el, None);
+		if doc.focused() == Some(el) {
+			doc.release_pointer_capture();
+		}
+	}
+
 	fn steering(&self) -> bool {
 		self.pilot.active() && self.drag.is_some_and(|drag| drag.buttons & TURN != 0)
 	}
@@ -522,9 +577,10 @@ impl Viewport {
 				if !doc.contains(el) {
 					return true;
 				}
-				if doc.window_focused() && doc.painted::<Self>(el).is_some_and(|v| v.steering()) {
+				if Self::pointer_lock(doc) == Some(el) {
 					return false;
 				}
+				Self::pointer_unlocked(doc, el);
 				doc.set_cursor(el, None);
 				true
 			});
@@ -546,12 +602,18 @@ impl Viewport {
 		if ev.kind == E::FocusOut {
 			let active = v.pilot.active();
 			drop(v);
-			if active {
+			if steering {
+				Self::pointer_unlocked(doc, el);
+			} else if active {
 				doc.painted_mut::<Self>(el).unwrap().pilot = Pilot::default();
-				if steering {
-					Self::steering_cursor(doc, el, false);
-				}
 			}
+			return;
+		}
+		if steering && ev.kind == E::KeyDown && ev.key == Some(Key::Escape) {
+			drop(v);
+			Self::pointer_unlocked(doc, el);
+			ev.prevent();
+			ev.stop();
 			return;
 		}
 		if matches!(ev.kind, E::KeyDown | E::KeyUp) && v.scene.constellation.is_some() {
@@ -698,6 +760,8 @@ impl Viewport {
 
 #[cfg(test)]
 mod tests {
+	mod capture;
+
 	use stencil_ui::{InputEvent, Modifiers, Pointer, Tag, css::Property};
 
 	use super::*;

@@ -583,12 +583,19 @@ impl RetainedComponent for ScreenPane {
 	}
 }
 
-/// What the window did for its screen blocks: the pointer lock and the
-/// full screen it holds for them ([`host_sync`]).
+/// The consumer of the window's relative pointer motion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PointerOwner {
+	Screen(u64),
+	Graph(NodeId),
+}
+
+/// The window's pointer lock and the full screen held for a screen block
+/// ([`host_sync`]).
 #[derive(Debug, Default)]
 pub struct WindowHold {
-	/// The pointer is locked for a grab.
-	pub locked:     bool,
+	/// The consumer for which the pointer lock was requested.
+	pointer:        Option<PointerOwner>,
 	/// The window went full screen for a block (and leaves it with the
 	/// block).
 	pub fullscreen: bool,
@@ -2190,52 +2197,89 @@ fn grabbed_id(app: &Tern) -> Option<u64> {
 		.map(|v| v.id)
 }
 
-/// A pointer event of the window while the pointer is locked for a grab.
-///
-/// Motion moves the host's pointer, presses, releases and scrolls go to
-/// the host where it is; whether it was the grab's. The lock ending lets
-/// go of the grab.
+/// Routes locked motion only to the consumer that acquired it. Screen
+/// grabs also own buttons and scrolls; graphs keep ordinary document
+/// dispatch, including button releases and absolute-motion fallback.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[expect(clippy::cast_possible_truncation, reason = "pointer travel in points")]
 pub fn locked_event(app: &mut Tern, event: &stencil_platform::Event) -> bool {
+	use stencil_model::spatial::Viewport;
 	use stencil_platform::Event as E;
 	if matches!(event, E::PointerUnlocked) {
-		app.screen_hold.locked = false;
-		if let Some(id) = grabbed_id(app) {
-			grab(app, id, false);
+		match app.screen_hold.pointer.take() {
+			Some(PointerOwner::Screen(id)) => grab(app, id, false),
+			Some(PointerOwner::Graph(el)) => Viewport::pointer_unlocked(&mut app.ui, el),
+			None => {},
 		}
 		return true;
 	}
-	if !app.screen_hold.locked {
-		return false;
+	// Cancel before the window's menus and keymap can use Escape to
+	// navigate away. This also works when the platform cannot lock.
+	if matches!(event, E::Key { key: stencil_ui::Key::Escape, down: true, .. })
+		&& !grabbing(app)
+		&& let Some(el) = Viewport::pointer_lock(&app.ui)
+	{
+		Viewport::pointer_unlocked(&mut app.ui, el);
+		return true;
 	}
-	let Some(id) = grabbed_id(app) else {
-		return false;
-	};
-	match event {
-		E::PointerDelta { dx, dy, mods } => {
-			input::grab_motion(app, id, Vec2::new(*dx as f32, *dy as f32), *mods);
+	match app.screen_hold.pointer {
+		Some(PointerOwner::Graph(el)) => {
+			if let E::PointerDelta { dx, dy, .. } = event {
+				if app.session.window_focused && !grabbing(app) {
+					Viewport::pointer_delta(&mut app.ui, el, *dx as f32, *dy as f32);
+				}
+				return true;
+			}
+			false
 		},
-		E::PointerMove { .. } => {},
-		E::PointerDown { button, mods, .. } => input::grab_button(app, id, *button, true, *mods),
-		E::PointerUp { button, mods, .. } => input::grab_button(app, id, *button, false, *mods),
-		E::Scroll { dx, dy, precise, mods, .. } => {
-			input::grab_wheel(app, id, Vec2::new(*dx as f32, *dy as f32), *precise, *mods);
+		Some(PointerOwner::Screen(id))
+			if app.session.window_focused && grabbed_id(app) == Some(id) =>
+		{
+			match event {
+				E::PointerDelta { dx, dy, mods } => {
+					input::grab_motion(app, id, Vec2::new(*dx as f32, *dy as f32), *mods);
+				},
+				E::PointerMove { .. } => {},
+				E::PointerDown { button, mods, .. } => {
+					input::grab_button(app, id, *button, true, *mods);
+				},
+				E::PointerUp { button, mods, .. } => {
+					input::grab_button(app, id, *button, false, *mods);
+				},
+				E::Scroll { dx, dy, precise, mods, .. } => {
+					input::grab_wheel(app, id, Vec2::new(*dx as f32, *dy as f32), *precise, *mods);
+				},
+				_ => return false,
+			}
+			true
 		},
-		_ => return false,
+		// Never deliver stale relative reports to a newly focused consumer.
+		_ => matches!(event, E::PointerDelta { .. }),
 	}
-	true
 }
 
-/// Brings the window to what its screen blocks want: the pointer locked
-/// while one grabs it, full screen while one covers the window (left
-/// again with it, unless the window was full screen before).
+/// Locks the pointer for a screen grab first, otherwise for the focused
+/// graph's steering chord. Screen blocks also hold full screen (left
+/// again with the block, unless the window was full screen before).
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn host_sync(app: &mut Tern, host: &mut stencil_platform::Host) {
-	let lock = grabbing(app) && app.session.window_focused;
-	if app.screen_hold.locked != lock {
-		app.screen_hold.locked = lock;
-		host.set_pointer_lock(lock);
+	use stencil_model::spatial::Viewport;
+	let pointer = if app.session.window_focused {
+		grabbed_id(app)
+			.map(PointerOwner::Screen)
+			.or_else(|| Viewport::pointer_lock(&app.ui).map(PointerOwner::Graph))
+	} else {
+		None
+	};
+	if app.screen_hold.pointer != pointer {
+		if let Some(PointerOwner::Graph(el)) = app.screen_hold.pointer {
+			Viewport::pointer_unlocked(&mut app.ui, el);
+		}
+		let changed = app.screen_hold.pointer.is_some() != pointer.is_some();
+		app.screen_hold.pointer = pointer;
+		if changed {
+			host.set_pointer_lock(pointer.is_some());
+		}
 	}
 	let full = app
 		.stage
@@ -2292,6 +2336,14 @@ pub fn paste(app: &mut Tern, text: &str) -> bool {
 /// The window lost focus: every block lets go of what it holds on its
 /// host.
 pub fn window_blurred(app: &mut Tern) {
+	use stencil_model::spatial::Viewport;
+	let graph = match app.screen_hold.pointer {
+		Some(PointerOwner::Graph(el)) => Some(el),
+		_ => Viewport::pointer_lock(&app.ui),
+	};
+	if let Some(el) = graph {
+		Viewport::pointer_unlocked(&mut app.ui, el);
+	}
 	for view in app
 		.stage
 		.registered_views_mut::<crate::view::screen::ScreenView>()
