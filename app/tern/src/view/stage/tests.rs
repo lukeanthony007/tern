@@ -123,6 +123,54 @@ fn chat_surface(turns: usize) -> Vec<u8> {
 	format!("\x1b_tsp;o;{open}\x1b\\\x1b_tsp;f;{frame}\x1b\\").into_bytes()
 }
 
+#[test]
+fn a_long_chat_can_reach_its_first_prompt_and_return_without_mounting_the_middle() {
+	let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+	let mut app = Tern::new(Session::new(settings, std::env::temp_dir(), true));
+	app.session.set_wake(stencil_thread::Wake::Noop);
+	app.ui.set_viewport(1100.0, 720.0, 1.0);
+	let pane = app.session.focus_id().unwrap();
+	app.session
+		.pane_mut(pane)
+		.unwrap()
+		.term
+		.as_mut()
+		.unwrap()
+		.screen_mut()
+		.feed(&chat_surface(250));
+	app.render();
+	for i in 1..=12 {
+		frame_at(&mut app, f64::from(i) * 50.);
+	}
+	let check = |app: &Tern, id: &str| {
+		let ui = &app.ui;
+		let main = ui.query_all(".sf-main:not(.sf-hidden)").unwrap()[0];
+		assert_eq!(ui.items_len(main), 1000);
+		assert!(ui.mounted_items(main).len() < 150, "only a viewport and its lookahead");
+		assert!(ui.query_all("[data-id='p125']").unwrap().is_empty());
+		let row = ui.query_all(&format!("[data-id='{id}']")).unwrap()[0];
+		let rect = ui.rect_now(row).raw();
+		assert!(rect.bottom() > 0. && rect.y < 720., "{id}: {rect:?}");
+	};
+	check(&app, "w249.2");
+	for (i, first) in [true, false].into_iter().enumerate() {
+		app.stage.reclaim_terms(&mut app.session);
+		let term = app.session.pane_mut(pane).unwrap().term.as_mut().unwrap();
+		app.stage
+			.grid_handle(pane)
+			.unwrap()
+			.with_grid(&mut app.ui, |grid, ui| {
+				if first {
+					grid.scroll_by(ui, term, i32::MAX);
+				} else {
+					grid.scroll_to_end(ui, term);
+				}
+			});
+		frame_at(&mut app, 650. + i as f64 * 50.);
+		check(&app, if first { "p0" } else { "w249.2" });
+	}
+}
+
 /// The first frame of either chat must already show its latest reply
 /// even if the other chat was scrolled back when the user switched.
 #[test]

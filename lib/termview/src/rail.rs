@@ -64,6 +64,112 @@ pub struct Finger {
 	turn:   Option<usize>,
 }
 
+/// Ten pixels per painted slot, capped at a third of the viewport.
+pub(super) fn slots(turns: usize, view: f64) -> usize {
+	turns.min((view / 30.0).floor().max(1.0) as usize)
+}
+
+/// Maps the full prompt range, not just the bounded painted slots.
+pub(super) fn turn_at(turns: usize, y: f32, height: f32) -> Option<usize> {
+	if turns == 0 || height <= 0.0 {
+		return None;
+	}
+	Some((((y / height).clamp(0.0, 1.0) * turns as f32) as usize).min(turns - 1))
+}
+
+/// A desktop press grabs the prompt rail immediately, without waiting for
+/// the touch hold. Capturing the rail keeps a drag working outside its edge.
+pub(super) fn pointer_down(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
+	if ev.button != stencil_ui::PointerButton::Primary {
+		return false;
+	}
+	let mut handled = false;
+	lend(doc, root, |grid, ui, term| {
+		if !grid.track.compact || grid.track.tick_at.is_empty() {
+			return;
+		}
+		handled = true;
+		ui.set_pointer_capture(grid.track.bar);
+		ui.add_class(grid.track.bar, "drag");
+		if let Some(term) = term
+			&& let Some((n, key, index)) = preview(ui, grid, ev.y)
+		{
+			grid.track.pointer = Some(n);
+			grid.glide_to(ui, term, key, index, false);
+		}
+	});
+	handled
+}
+
+/// Hover previews a prompt; a held pointer scrubs only when its turn
+/// changes, jumping directly rather than rendering intermediate turns.
+pub(super) fn pointer_move(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
+	let mut handled = false;
+	lend(doc, root, |grid, ui, term| {
+		if !grid.track.compact {
+			return;
+		}
+		handled = true;
+		let Some((n, key, index)) = preview(ui, grid, ev.y) else {
+			return;
+		};
+		if let Some(previous) = grid.track.pointer
+			&& previous != n
+			&& let Some(term) = term
+		{
+			grid.track.pointer = Some(n);
+			if let Some(to) = grid.mark_scroll(key, index, false) {
+				grid.scroll_to(ui, term, to);
+			}
+		}
+	});
+	handled
+}
+
+pub(super) fn pointer_up(doc: &mut Document, root: NodeId, _ev: &Event) -> bool {
+	let mut handled = false;
+	lend(doc, root, |grid, ui, _| {
+		handled = grid.track.pointer.take().is_some();
+		if handled {
+			ui.remove_class(grid.track.bar, "drag");
+			leave(ui, grid);
+		}
+	});
+	handled
+}
+
+/// The shared grip is a read-only hover preview on desktop and the held
+/// finger's readout on phones. It never mounts transcript content.
+fn preview(
+	ui: &mut Document,
+	grid: &Grid,
+	y: f32,
+) -> Option<(usize, stencil_term::SurfaceId, usize)> {
+	let track = overview::track_rect(ui, grid.track.bar);
+	let n = turn_at(grid.track.tick_at.len(), y - track.y, track.h)?;
+	let tick = &grid.track.tick_at[n];
+	let top = ui.rect(grid.track.bar).raw().y;
+	let slot = n * slots(grid.track.tick_at.len(), grid.view.view_h) / grid.track.tick_at.len();
+	let at =
+		(slot as f32 + 0.5) * track.h / slots(grid.track.tick_at.len(), grid.view.view_h) as f32;
+	ui.style(grid.track.grip.el)
+		.set(P::Transform, Transform::translate_y(track.y - top + at));
+	ui.set_text(grid.track.grip.title, &tick.label);
+	ui.set_text(
+		grid.track.grip.sub,
+		&stencil_i18n::tr!("grid.turn_of", turn = n + 1, total = grid.track.tick_at.len()),
+	);
+	overview::hover(ui, grid.track.bar, Some(track.y + at));
+	ui.add_class(grid.track.bar, "preview");
+	Some((n, tick.key, tick.index))
+}
+
+pub(super) fn leave(ui: &mut Document, grid: &Grid) {
+	if grid.track.pointer.is_none() {
+		ui.remove_class(grid.track.bar, "preview");
+	}
+}
+
 /// A press on the track: a finger on a chat's rail starts waiting for the
 /// hold and is taken here (true); anything else is the track's own press.
 pub fn down(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
@@ -191,6 +297,9 @@ pub fn up(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
 
 /// The system took the finger away: the rail lets go where it is.
 pub fn cancel(ui: &mut Document, grid: &mut Grid) {
+	grid.track.pointer = None;
+	ui.remove_class(grid.track.bar, "preview");
+	ui.remove_class(grid.track.bar, "drag");
 	let Some(finger) = grid.track.finger.take() else {
 		return;
 	};

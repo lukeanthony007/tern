@@ -683,6 +683,22 @@ fn stopping_removes_what_tern_made_and_nothing_else() {
 }
 
 #[test]
+fn a_workspace_keeps_earlier_turns_without_overriding_explicit_omp_overlays() {
+	let tmp = tempfile::tempdir().unwrap();
+	let file = tmp.path().join("style-omp.yml");
+	let explicit = tmp.path().join("user settings.yml");
+	let base = [(String::from("PI_CONFIG_FILES"), explicit.display().to_string())];
+	let mut env = Vec::new();
+	pane_overlay(&mut env, Some(&base), &file);
+	assert!(env.is_empty(), "no workspace policy for an ordinary terminal");
+	fs::write(&file, "display:\n  collapseCompacted: false\n").unwrap();
+	pane_overlay(&mut env, Some(&base), &file);
+	pane_overlay(&mut env, Some(&base), &file);
+	assert_eq!(env.len(), 1);
+	assert_eq!(std::env::split_paths(&env[0].1).collect::<Vec<_>>(), [file, explicit]);
+}
+
+#[test]
 fn a_pane_gets_each_bin_folder_first_on_path_once() {
 	let bins = [PathBuf::from("/data/Tern/omp/bin"), PathBuf::from("/data/Tern/ovnfs/bin")];
 	let base = vec![

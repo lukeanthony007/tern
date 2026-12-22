@@ -237,7 +237,10 @@ impl Grid {
 		let Some(to) = self.mark_scroll(key, index, reply) else {
 			return;
 		};
-		if !self.view.layout.segmented() || (to - self.view.scroll).abs() < 1.0 {
+		if !self.view.layout.segmented()
+			|| (to - self.view.scroll).abs() < 1.0
+			|| (to - self.view.scroll).abs() > self.view.view_h * 3.0
+		{
 			self.scroll_to(ui, term, to);
 			return;
 		}

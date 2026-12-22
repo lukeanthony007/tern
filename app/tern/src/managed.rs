@@ -1691,6 +1691,9 @@ const SYSTEM: Outside = Outside {
 /// another build's), and [`stencil_term::PATH_PREPEND_ENV`] naming them,
 /// which an integrated shell puts first again after its startup files.
 pub fn pane_path(env: &mut Vec<(String, String)>, base: Option<&[(String, String)]>) {
+	if let Some(profile) = std::env::var_os(crate::settings::CONFIG_DIR_ENV) {
+		pane_overlay(env, base, &Path::new(&profile).join("style-omp.yml"));
+	}
 	#[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix appends its own bin below"))]
 	let mut bins: Vec<PathBuf> = TOOLS
 		.iter()
@@ -1708,6 +1711,31 @@ pub fn pane_path(env: &mut Vec<(String, String)>, base: Option<&[(String, String
 	}
 	if !bins.is_empty() {
 		path_first(env, base, &bins);
+	}
+}
+
+/// A composed desktop can supply OMP's display defaults. Keep the user's
+/// overlays last (highest precedence), including those passed on a relaunch.
+fn pane_overlay(env: &mut Vec<(String, String)>, base: Option<&[(String, String)]>, file: &Path) {
+	if !file.is_absolute() || !file.is_file() {
+		return;
+	}
+	const KEY: &str = "PI_CONFIG_FILES";
+	let inherited = env
+		.iter()
+		.rev()
+		.chain(base.unwrap_or_default().iter().rev())
+		.find(|(key, _)| key == KEY)
+		.map(|(_, value)| std::ffi::OsString::from(value))
+		.or_else(|| std::env::var_os(KEY))
+		.unwrap_or_default();
+	let rest =
+		std::env::split_paths(&inherited).filter(|path| !path.as_os_str().is_empty() && path != file);
+	if let Ok(paths) = std::env::join_paths(std::iter::once(file.to_owned()).chain(rest))
+		&& let Ok(value) = paths.into_string()
+	{
+		env.retain(|(key, _)| key != KEY);
+		env.push((String::from(KEY), value));
 	}
 }
 

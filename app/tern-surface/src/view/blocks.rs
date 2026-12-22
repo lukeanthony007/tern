@@ -124,7 +124,10 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 	cx.st.nodes.insert(key, m);
 	// Blocks mounted, unmounted or drawn anew take the marks again; the
 	// runs and chains are found again only when what they read changed.
-	if decor || mounted || unfolded || force {
+	// Opening a run containing one closed batch only adds a prefix to
+	// the existing first item. No block needs to mount to show that row.
+	let refold = !cx.st.transcript.fold_touched.is_empty();
+	if decor || mounted || unfolded || force || refold {
 		fold::sync(cx, el, &changed, unfolded);
 		thoughts::sync(cx, node, decor);
 	}
@@ -144,7 +147,7 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 		}
 		mounted |= again;
 	}
-	stale || mounted || unfolded
+	stale || mounted || unfolded || refold
 }
 
 impl Blocks {

@@ -1314,6 +1314,12 @@ struct Track {
 	grip:       rail::Grip,
 	/// A finger on the turn rail ([`rail`]).
 	finger:     Option<rail::Finger>,
+	/// Desktop chat navigation uses evenly spaced, bounded prompt slots.
+	compact:    bool,
+	/// Surface marks changed since the compact navigation cache was built.
+	dirty:      bool,
+	/// The turn held by a desktop pointer scrubbing the rail.
+	pointer:    Option<usize>,
 	/// The ticks on the track, one per mark shown, in content order: the
 	/// rail's marks, in its order ([`Hit::Mark`]).
 	tick_at:    Vec<Tick>,
@@ -1798,6 +1804,7 @@ impl Grid {
 		doc.on_event(bar, EventKind::PointerLeave, move |doc, _| {
 			run_bare(doc, root, |grid, doc| {
 				overview::hover(doc, grid.track.bar, None);
+				rail::leave(doc, grid);
 			});
 		});
 		overview::install(doc, bar, None);

@@ -72,6 +72,31 @@ use crate::{
 	view::{self, Cx, FitWhen, LocalKey, Mounted, Output, Pass, State, local_key},
 };
 
+/// The completed verb and counted object shared by adjacent transcript tools.
+/// Unknown tools keep their own line instead of acquiring a guessed label.
+pub(crate) fn batch_verb(name: &str) -> Option<(&'static str, &'static str)> {
+	Some(match name {
+		"read" => ("Read", "files"),
+		"edit" => ("Edited", "files"),
+		"ast_edit" => ("Rewrote", "files"),
+		"write" => ("Wrote", "files"),
+		"bash" | "eval" => ("Ran", "commands"),
+		"grep" | "ast_grep" | "find" => ("Searched", "patterns"),
+		"glob" => ("Listed", "folders"),
+		"lsp" => ("Checked", "symbols"),
+		"web_search" => ("Searched the web", "times"),
+		"fetch" => ("Fetched", "pages"),
+		"browser" => ("Browsed", "pages"),
+		"task" => ("Delegated", "tasks"),
+		"wait" => ("Waited", "times"),
+		"ask" => ("Asked", "questions"),
+		"todo_write" => ("Planned", "times"),
+		"search_memory" | "read_memory" => ("Recalled", "memories"),
+		"remember" => ("Noted", "notes"),
+		_ => return None,
+	})
+}
+
 /// Builds or patches a `checklist` or `agent`.
 pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	match node.kind() {

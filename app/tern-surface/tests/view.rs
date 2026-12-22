@@ -3930,8 +3930,7 @@ fn folded_work_blocks_mount_as_stubs_or_not_at_all_and_do_not_delay_the_bottom_a
 		"folded tool children are not eagerly mounted before expansion"
 	);
 	assert!(pane.el("t1").is_none(), "a step the head holds joins its first and mounts nothing");
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	pane.click(work_line(&pane, "Step 0"));
 	pane.sync();
@@ -3941,7 +3940,7 @@ fn folded_work_blocks_mount_as_stubs_or_not_at_all_and_do_not_delay_the_bottom_a
 	);
 }
 
-/// A run holding far more steps under its "+N" than the engine mounts live
+/// A run holding far more steps than the engine mounts live
 /// rows: the steps it holds take no room and are no items of their own, so
 /// the window reaches the blocks after the run on the same screen.
 #[test]
@@ -3958,7 +3957,7 @@ fn a_run_holding_hundreds_of_steps_leaves_the_blocks_after_it_mounted() {
 	pane.frame(json!([["add", "main", "s1", null, {"id": "main", "k": "col", "c": blocks}]]));
 	pane.clip(2000.0);
 	pane.sync();
-	assert_eq!(pane.child_text(with_class(&pane, "sf-work-more")[0], "sf-work-more-count"), "+695");
+	assert!(work_lines(&pane).is_empty(), "completed outer work hides all source steps");
 	for id in ["q", "a", "q2", "a2"] {
 		assert!(pane.el(id).is_some(), "{id} past the run mounts");
 	}
@@ -4571,7 +4570,7 @@ fn rust_lines(n: usize) -> String {
 
 impl Pane {
 	/// Whether `el` is laid out (not `display:none`).
-	fn shown(&self, el: NodeId) -> bool {
+	pub(super) fn shown(&self, el: NodeId) -> bool {
 		self.app.ui.node(el).layout().has_box
 	}
 
@@ -4801,6 +4800,7 @@ fn a_wait_with_jobs_only_labels_the_row_with_model_intent() {
 	wait["p"]["title"] = json!("waiting on 2 jobs");
 	interrupted["p"]["intent"] = json!("Check for messages");
 	pane.main(&[wait, interrupted, answer("reply")]);
+	show_work(&mut pane);
 	assert_eq!(work_lines(&pane), ["", "Check for messages"]);
 	pane.frame(json!([["set", "wait", {"intent": "Wait for the suites"}]]));
 	pane.sync();
@@ -4838,7 +4838,7 @@ fn a_single_job_wait_discloses_output_directly() {
 	wait["p"]["title"] =
 		json!([{"t": "Whole stencil-surface suite"}, {"t": " · 2 waits", "s": "muted"}]);
 	pane.main(&[wait, answer("reply")]);
-	pane.sync();
+	show_work(&mut pane);
 	let line = work_line(&pane, "Whole stencil-surface suite · 2 waits");
 	pane.click(line);
 	pane.sync();
@@ -4878,11 +4878,13 @@ fn a_wait_on_the_job_its_call_just_launched_shows_only_under_that_calls_line() {
 	]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
+	show_work(&mut pane);
 	assert_eq!(
 		work_lines(&pane),
-		["Rebuild the docs", "Run the suite", "Build the site"],
-		"a wait on another job keeps its line"
+		["Rebuild the docs", "Run the suite"],
+		"a wait on another job keeps its own step"
 	);
+	assert!(pane.shown(pane.el("w1").expect("the still-running wait stays visible")));
 	pane.click(work_line(&pane, "Rebuild the docs"));
 	pane.sync();
 	pane.pass(FOLDED_MS);
@@ -12864,6 +12866,7 @@ fn a_folded_call_updates_its_line_in_place_and_moves_with_it() {
 		bash("c", "Test", "done"),
 		answer("reply"),
 	]);
+	show_work(&mut pane);
 	let line = work_line(&pane, "Test");
 	pane.frame(json!([["set", "c", {"intent": "verify release"}]]));
 	pane.sync();
@@ -15614,9 +15617,8 @@ fn spotlight_notes_fold_with_the_work_run_they_follow() {
 	pane.sync();
 	let heads = with_class(&pane, "sf-work-head");
 	assert_eq!(heads.len(), 2, "one tool and its note make a run of their own");
-	assert_eq!(work_lines(&pane), ["Bash", "Read", "Bash"], "a finished run reads its steps' lines");
-	pane.click(heads[0]);
-	pane.sync();
+	assert!(work_lines(&pane).is_empty(), "completed runs hide their child rows");
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Bash", "Read", "Bash"], "notes add no step");
 	let ui = &pane.app.ui;
@@ -15656,8 +15658,7 @@ fn empty_replies_of_requests_that_only_called_tools_keep_the_work_run_whole() {
 		assert!(folds(&pane, id), "{id} folds with its run");
 	}
 	assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
-	pane.click(heads[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane).len(), 4, "empty replies add no step, the thought is its own");
 }
@@ -15698,8 +15699,7 @@ fn a_reply_interrupted_before_it_answered_keeps_the_work_run_whole() {
 		let ui = &pane.app.ui;
 		assert!(folds(&pane, "r1"), "it folds with the run");
 		assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
-		pane.click(heads[0]);
-		pane.sync();
+		show_work(&mut pane);
 		assert_eq!(work_lines(&pane), lines, "the footer adds no step, a thought is its own");
 	}
 }
@@ -15832,8 +15832,7 @@ fn a_receipt_between_tool_calls_is_a_step_of_their_run_reading_its_name_and_verb
 			.has_class(pane.child(heads[0], "sf-work-counter"), "sf-hidden"),
 		"the job's lines are not the run's"
 	);
-	pane.click(heads[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Build it", "bg_9 failed", "Test it"]);
 	let line = work_line(&pane, "bg_9 failed");
@@ -15873,8 +15872,7 @@ fn receipts_delivered_together_read_as_one_line_counting_how_they_ended_worst_fi
 		bash("t1", "Test it", "done"),
 		answer("a"),
 	]);
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Build it", "1 failed, 2 finished", "Test it"]);
 	let line = work_line(&pane, "1 failed, 2 finished");
@@ -15915,16 +15913,17 @@ fn thoughts_and_a_call_after_a_receipt_fold_with_it_under_one_head() {
 		answer("a"),
 	]);
 	assert_eq!(with_class(&pane, "sf-work-head").len(), 1, "the receipt and the work are one run");
-	assert_eq!(
-		work_lines(&pane),
-		["UxSettings finished", "Thought", "Check it"],
-		"the answer folds it to its lines"
-	);
-	let ui = &pane.app.ui;
+	assert!(work_lines(&pane).is_empty(), "the answer folds the whole completed run");
 	for id in ["r", "k", "t0"] {
-		assert!(ui.has_class(pane.el(id).expect("drawn"), "sf-folded"), "{id} folds with its run");
+		assert!(folds(&pane, id), "{id} folds with its run");
 	}
-	assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
+	assert!(
+		!pane
+			.app
+			.ui
+			.has_class(pane.el("a").expect("drawn"), "sf-work"),
+		"the answer is no run's"
+	);
 }
 
 #[test]
@@ -15963,15 +15962,8 @@ fn an_incoming_irc_message_between_tool_calls_is_a_step_of_their_run() {
 	]);
 	let heads = with_class(&pane, "sf-work-head");
 	assert_eq!(heads.len(), 1, "the message splits no run");
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(pane.el("i").expect("drawn"), "sf-folded"),
-		"it folds with the run"
-	);
-	pane.click(heads[0]);
-	pane.sync();
+	assert!(folds(&pane, "i"), "it folds with the run");
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Build it", "IRC ← UxCharts", "Test it"]);
 	let line = work_line(&pane, "IRC ← UxCharts");
@@ -15994,12 +15986,35 @@ fn folds(pane: &Pane, id: &str) -> bool {
 		.is_none_or(|el| ui.has_class(el, "sf-work") && ui.has_class(el, "sf-folded"))
 }
 
-/// The texts of the work fold's lines shown in `main`, in order.
+/// Opens the work tree and its tool batches when testing an individual step.
+/// Outer/batch collapse behavior is exercised separately, without this setup.
+fn show_work(pane: &mut Pane) {
+	for head in with_class(pane, "sf-work-head") {
+		if !pane.app.ui.has_class(head, "open") {
+			pane.click(head);
+			pane.sync();
+		}
+	}
+	show_batches(pane);
+}
+
+fn show_batches(pane: &mut Pane) {
+	for batch in with_class(pane, "sf-work-batch") {
+		if !pane.app.ui.has_class(batch, "open") && !pane.app.ui.is_exiting(batch) {
+			// The row can still be growing in from zero height.
+			pane.app.ui.focus(batch);
+			pane.key(stencil_ui::Key::Enter);
+			pane.sync();
+		}
+	}
+}
+
+/// The texts of individual work-step lines shown in `main`, in order.
 fn work_lines(pane: &Pane) -> Vec<String> {
 	let ui = &pane.app.ui;
 	ui.children(pane.region())
 		.iter()
-		.filter(|&&c| ui.has_class(c, "sf-work-line"))
+		.filter(|&&c| ui.has_class(c, "sf-work-line") && !ui.has_class(c, "sf-work-batch"))
 		.map(|&c| pane.child_text(pane.child(c, "sf-work-row"), "sf-work-text"))
 		.collect()
 }
@@ -16525,14 +16540,14 @@ fn a_reveal_shows_the_folded_step_it_scrolls_to() {
 		bash("t1", "Test it", "done"),
 		answer("a"),
 	]);
-	let (t0, t1) = (pane.el("t0").expect("drawn"), pane.el("t1").expect("drawn"));
+	let t0 = pane.el("t0").expect("head anchor drawn");
 	assert!(pane.app.ui.has_class(t0, "sf-folded"));
 	pane.frame(json!([["reveal", "t0", "start"]]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
 	let ui = &pane.app.ui;
 	assert!(ui.has_class(t0, "sf-work-open") && !ui.has_class(t0, "sf-folded"));
-	assert!(ui.has_class(t1, "sf-folded"), "only its step opens");
+	assert!(folds(&pane, "t1"), "only its step opens");
 }
 
 #[test]
@@ -16546,8 +16561,7 @@ fn opening_a_step_keeps_a_tools_preview_and_folding_it_back_closes_what_its_butt
 	shut["p"]["collapsed"] = json!(true);
 	shut["c"] = json!([{"id": "t1.out", "k": "ansi", "p": {"text": "ok"}}]);
 	pane.main(&[json!({"id": "q", "k": "md", "p": {"text": "Why?"}}), previewed, shut, answer("a")]);
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	let line = work_line(&pane, "Build it");
 	pane.click(line);
@@ -16594,7 +16608,7 @@ fn rewind_opens_work_and_picks_its_items_individually() {
 	blocks.push(json!({"id":"reply","k":"col","p":{"role":"omp.assistant"},"c":[thinking,
 		{"id":"answer","k":"md","p":{"text":"Done."}}]}));
 	pane.main(&blocks);
-	assert!(!all(&pane, ".sf-work-more").is_empty(), "the live chat groups its work");
+	assert!(!all(&pane, ".sf-work-head").is_empty(), "the live chat groups its work");
 
 	pane
 		.screen
@@ -16664,11 +16678,10 @@ fn a_cancelled_run_folds_its_last_step_at_once() {
 	]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Build it", "Test it"], "nothing works on it: it folds");
-	let ui = &pane.app.ui;
-	assert!(ui.has_class(pane.el("t1").expect("drawn"), "sf-folded"));
+	assert!(work_lines(&pane).is_empty(), "nothing works on it: the whole run folds");
+	assert!(folds(&pane, "t1"));
 	let head = with_class(&pane, "sf-work-head")[0];
-	assert!(!ui.has_class(head, "working"));
+	assert!(!pane.app.ui.has_class(head, "working"));
 }
 
 #[test]
@@ -16684,7 +16697,14 @@ fn archived_work_at_end_of_transcript_never_reads_as_working() {
 		let head = with_class(&pane, "sf-work-head")[0];
 		assert_eq!(pane.child_text(head, "sf-work-label"), "Worked");
 		assert!(!pane.app.ui.has_class(head, "working"));
-		assert_eq!(work_lines(&pane), ["Verify it"]);
+		assert_eq!(
+			work_lines(&pane),
+			if status == "error" {
+				vec!["Verify it"]
+			} else {
+				vec![]
+			}
+		);
 	}
 }
 
@@ -16710,18 +16730,9 @@ fn a_run_folds_once_its_answer_finishes_or_its_turn_is_cut_or_ends() {
 	pane.frame(json!([["set", "x.md", {"text": "It builds.", "stream": null}]]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(
-		work_lines(&pane),
-		["Build it", "Test it"],
-		"the finished answer folds it to its lines"
-	);
+	assert!(work_lines(&pane).is_empty(), "the finished answer folds the whole run");
 	assert_eq!(reads(&pane), ("Worked".to_owned(), false));
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(pane.el("t1").expect("drawn"), "sf-folded")
-	);
+	assert!(folds(&pane, "t1"));
 	// The next turn's answer is interrupted: omp draws no label, it marks the
 	// reply, and the call the reply was writing stays cancelled.
 	pane.frame(json!([
@@ -16735,7 +16746,7 @@ fn a_run_folds_once_its_answer_finishes_or_its_turn_is_cut_or_ends() {
 		]}],
 	]));
 	pane.sync();
-	assert_eq!(work_lines(&pane), ["Build it", "Test it", "Tag it"]);
+	assert_eq!(work_lines(&pane), ["Tag it"]);
 	pane.frame(json!([
 		["set", "y", {"interrupted": true}],
 		["set", "y.md", {"stream": null}],
@@ -16743,7 +16754,7 @@ fn a_run_folds_once_its_answer_finishes_or_its_turn_is_cut_or_ends() {
 	]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	let cut = ["Build it", "Test it", "Tag it", "Push it", "Write it"];
+	let cut: [&str; 0] = [];
 	assert_eq!(
 		work_lines(&pane),
 		cut,
@@ -16775,13 +16786,8 @@ fn a_run_folds_once_its_answer_finishes_or_its_turn_is_cut_or_ends() {
 	pane.sync();
 	pane.pass(FOLDED_MS);
 	assert_eq!(reads(&pane), ("Worked".to_owned(), false), "the turn's footer ends it");
-	assert!(work_lines(&pane).ends_with(&["Push again".to_owned()]), "its call folds to a line");
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(pane.el("t5").expect("drawn"), "sf-folded")
-	);
+	assert!(work_lines(&pane).is_empty(), "the completed call folds under its outer head");
+	assert!(folds(&pane, "t5"));
 }
 
 #[test]
@@ -16803,20 +16809,19 @@ fn a_lone_call_between_answers_shows_whole_while_it_runs_then_folds_under_its_he
 	]));
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Count it"], "the agent went on: it folds to its line");
+	assert!(work_lines(&pane).is_empty(), "the agent went on: the outer work folds");
 	assert!(pane.app.ui.has_class(call, "sf-folded"));
 }
 
 #[test]
-fn a_run_holds_no_lone_step_under_its_head() {
+fn a_completed_run_holds_all_steps_under_its_outer_head() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	let mut blocks = vec![json!({"id": "q", "k": "md", "p": {"text": "Why?"}})];
 	blocks.extend((0..6).map(|i| bash(&format!("t{i}"), &format!("Step {i}"), "done")));
 	blocks.push(answer("a"));
 	pane.main(&blocks);
-	let every: Vec<String> = (0..6).map(|i| format!("Step {i}")).collect();
-	assert_eq!(work_lines(&pane), every, "holding one step would save no line");
+	assert!(work_lines(&pane).is_empty(), "completed steps stay behind the outer disclosure");
 	assert!(with_class(&pane, "sf-work-more").is_empty(), "no \"+1\"");
 }
 
@@ -16869,6 +16874,7 @@ fn a_growing_run_shows_its_last_step_whole_under_the_lines_of_the_four_before() 
 	let head = with_class(&pane, "sf-work-head")[0];
 	pane.click(head);
 	pane.sync();
+	show_batches(&mut pane);
 	assert_eq!(work_lines(&pane), (0..6).map(|i| format!("Step {i}")).collect::<Vec<_>>());
 	assert!(pane.app.ui.parent(more).is_some(), "what it held closes where it stands");
 	pane.pass(FOLDED_MS);
@@ -16881,6 +16887,7 @@ fn a_growing_run_shows_its_last_step_whole_under_the_lines_of_the_four_before() 
 	assert!(pane.app.ui.parent(more).is_some(), "it holds two again");
 	pane.click(more);
 	pane.sync();
+	show_batches(&mut pane);
 	assert_eq!(work_lines(&pane), (0..6).map(|i| format!("Step {i}")).collect::<Vec<_>>());
 	pane.pass(FOLDED_MS);
 	assert!(pane.app.ui.parent(more).is_none());
@@ -16897,7 +16904,10 @@ fn a_growing_run_shows_its_last_step_whole_under_the_lines_of_the_four_before() 
 	assert!(pane.app.ui.has_class(tool, "sf-folded"), "the line folds it back");
 	// The next step arriving makes the one before it a line: shown whole, it
 	// squishes into it before it folds.
-	pane.frame(json!([["add", "t7", "main", null, bash("t7", "Step 7", "running")]]));
+	pane.frame(json!([
+		["set", "t6", {"status": "done"}],
+		["add", "t7", "main", null, bash("t7", "Step 7", "running")],
+	]));
 	pane.sync();
 	assert!(work_lines(&pane).ends_with(&["Step 6".to_owned()]), "{:?}", work_lines(&pane));
 	let squished = pane.el("t6").expect("drawn");
@@ -16935,13 +16945,14 @@ fn lines_out_of_view_while_the_chat_style_changes_come_back_in_the_new_look() {
 	let head = with_class(&pane, "sf-work-head")[0];
 	pane.click(head);
 	pane.sync();
+	show_batches(&mut pane);
 	let texts = work_lines(&pane);
 	let ui = &mut pane.app.ui;
 	let lines: Vec<NodeId> = ui
 		.children(ui.children(pane.host)[0])
 		.iter()
 		.copied()
-		.filter(|&c| ui.has_class(c, "sf-work-line"))
+		.filter(|&c| ui.has_class(c, "sf-work-line") && !ui.has_class(c, "sf-work-batch"))
 		.collect();
 	let heights: Vec<f32> = lines.iter().map(|&l| ui.rect(l).raw().h).collect();
 	assert_eq!(texts.len(), 6);
@@ -16964,8 +16975,7 @@ fn a_spotlight_note_reads_as_its_star_and_figure_on_its_steps_line() {
 		bash("t1", "Test it", "done"),
 		answer("a"),
 	]);
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	let line = work_line(&pane, "Build it");
 	let row = pane.child(line, "sf-work-row");
@@ -17064,8 +17074,7 @@ fn a_click_on_a_spotlight_figure_runs_its_notes_action_and_keeps_the_step_open()
 		bash("t1", "Test it", "done"),
 		answer("a"),
 	]);
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	pane.click(work_line(&pane, "Build it"));
 	pane.sync();
@@ -17122,11 +17131,10 @@ fn thoughts_closing_a_commentary_open_the_next_run_in_its_reply() {
 		"the run's head sits in the reply between its words and the thoughts"
 	);
 	for id in ["c.k0", "t1", "t2"] {
-		let el = pane.el(id).expect("drawn");
-		assert!(ui.has_class(el, "sf-work") && ui.has_class(el, "sf-folded"), "{id} folds");
+		assert!(folds(&pane, id), "{id} folds");
 	}
 	assert!(!ui.has_class(words, "sf-folded"), "the commentary shows");
-	assert_eq!(work_lines(&pane), ["Build it", "Test it", "Lint it"]);
+	assert!(work_lines(&pane).is_empty(), "both completed runs fold around the commentary");
 }
 
 #[test]
@@ -17160,8 +17168,7 @@ fn the_thoughts_opening_the_answer_fold_with_the_run_and_intents_read_as_sentenc
 		assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-folded"), "the answer shows");
 		assert!(!ui.has_class(pane.el("a.md").expect("drawn"), "sf-work"));
 	}
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Build it", "Thought for 3s"]);
 	pane.click(work_line(&pane, "Thought for 3s"));
@@ -17192,6 +17199,7 @@ fn with_thoughts_expanded_a_thought_reads_inline_its_first_step_marked_by_the_br
 		bash("t1", "Test it", "done"),
 		answer("a"),
 	]);
+	show_work(&mut pane);
 	let reply = pane.el("r0").expect("drawn");
 	assert_eq!(work_lines(&pane), ["Build it", "Test it"], "no line reads the thought");
 	let ui = &pane.app.ui;
@@ -17216,7 +17224,7 @@ fn with_thoughts_expanded_a_thought_reads_inline_its_first_step_marked_by_the_br
 }
 
 #[test]
-fn a_long_thought_read_inline_counts_its_rail_steps_so_its_head_folds_it() {
+fn a_long_completed_thought_read_inline_folds_whole_with_its_outer_work() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.thoughts = true;
@@ -17252,19 +17260,17 @@ fn a_long_thought_read_inline_counts_its_rail_steps_so_its_head_folds_it() {
 		});
 		(steps.len(), brain)
 	};
-	assert_eq!(shown(&pane), (5, true), "one thought of eight steps shows its last five");
-	let more = with_class(&pane, "sf-work-more")[0];
-	assert_eq!(pane.child_text(more, "sf-work-more-count"), "+3");
+	assert!(work_lines(&pane).is_empty(), "the completed thought stays behind its outer head");
+	show_work(&mut pane);
+	pane.pass(FOLDED_MS);
+	assert_eq!(shown(&pane), (8, true), "opening work restores every supplied thought step");
 	let head = with_class(&pane, "sf-work-head")[0];
 	pane.click(head);
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(shown(&pane), (8, true), "the head lines up every step");
-	assert!(pane.app.ui.parent(more).is_none(), "it holds nothing");
-	pane.click(head);
-	pane.sync();
-	pane.pass(FOLDED_MS);
-	assert_eq!(shown(&pane), (5, true), "and folds them back to the last five");
+	assert!(folds(&pane, "r0"), "the whole thought folds, not an arbitrary tail of its steps");
+	show_work(&mut pane);
+	assert_eq!(shown(&pane), (8, true), "reopening preserves the complete rail");
 }
 
 #[test]
@@ -17285,6 +17291,7 @@ fn a_chain_read_inline_is_one_rail_with_the_brain_on_its_first_step_shown() {
 		blocks.extend((0..calls).map(|i| bash(&format!("t{i}"), "Build it", "done")));
 		blocks.push(answer("a"));
 		pane.main(&blocks);
+		show_work(&mut pane);
 		pane
 	};
 	// Whether thought `id`'s first step shown wears the brain.
@@ -17310,15 +17317,12 @@ fn a_chain_read_inline_is_one_rail_with_the_brain_on_its_first_step_shown() {
 		[true, true, true, true, true],
 		"with thinking unfolded, the next call folds no step"
 	);
-	// Three calls after it: the head holds the first thought's three steps.
-	let mut pane = run(3);
-	let more = with_class(&pane, "sf-work-more")[0];
-	assert_eq!(pane.child_text(more, "sf-work-more-count"), "+3");
-	let [k0, k1] = ["r0.k0", "r0.k1"].map(|id| pane.el(id).expect("drawn"));
-	let [more, k0, k1] = [more, k0, k1].map(|el| pane.app.ui.rect(el).raw());
-	assert_eq!(k0.h, 0.0, "a thought the head holds whole takes no room");
-	assert_eq!(k1.y, more.y + more.h, "the next sits under the steps held");
-	assert!(brain(&pane, "r0.k1") && !brain(&pane, "r0.k2"), "the brain marks the first step shown");
+	// The following tool batch never consumes or splits the thought's rail.
+	let pane = run(3);
+	assert!(
+		brain(&pane, "r0.k0") && !brain(&pane, "r0.k1") && !brain(&pane, "r0.k2"),
+		"the supplied thought chain keeps one brain, independently of grouped tools"
+	);
 }
 
 #[test]
@@ -17334,6 +17338,7 @@ fn a_chain_opened_from_its_line_reads_as_one_rail() {
 		bash("t0", "Build it", "done"),
 		answer("a"),
 	]);
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	pane.click(work_line(&pane, "Thought for 2s"));
 	pane.sync();
@@ -17367,8 +17372,7 @@ fn an_opened_thought_reads_under_its_line_which_folds_it_back() {
 		thought,
 		answer("a"),
 	]);
-	pane.click(with_class(&pane, "sf-work-head")[0]);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	let line = work_line(&pane, "Thought for 14s");
 	pane.click(line);
@@ -17392,7 +17396,7 @@ fn an_opened_thought_reads_under_its_line_which_folds_it_back() {
 }
 
 #[test]
-fn a_finished_run_reads_its_last_lines_and_its_head_lines_up_every_step() {
+fn a_finished_runs_outer_head_hides_its_steps_and_restores_their_details_on_open() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	let mut wrote = bash("t1", "", "done");
@@ -17408,8 +17412,7 @@ fn a_finished_run_reads_its_last_lines_and_its_head_lines_up_every_step() {
 		bash("t6", "Step 6", "done"),
 		answer("a"),
 	]);
-	let last = ["Step 2", "Step 3", "Step 4", "Step 5", "Step 6"];
-	assert_eq!(work_lines(&pane), last, "the last steps read as lines, the last one too");
+	assert!(work_lines(&pane).is_empty(), "the outer head holds every completed step");
 	for id in ["t0", "t1"] {
 		assert!(folds(&pane, id), "{id} folds");
 	}
@@ -17421,6 +17424,7 @@ fn a_finished_run_reads_its_last_lines_and_its_head_lines_up_every_step() {
 	let folded = answer_top(&mut pane);
 	pane.click(head);
 	pane.sync();
+	show_batches(&mut pane);
 	let every = ["Build it", "Bash", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6"];
 	assert_eq!(work_lines(&pane), every, "without an intent a line reads the title");
 	pane.pass(FOLDED_MS / 5.0);
@@ -17452,7 +17456,7 @@ fn a_finished_run_reads_its_last_lines_and_its_head_lines_up_every_step() {
 	pane.pass(FOLDED_MS / 5.0);
 	let closing = answer_top(&mut pane);
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), last, "a second click folds them back");
+	assert!(work_lines(&pane).is_empty(), "a second click folds the whole work tree back");
 	let folded = answer_top(&mut pane);
 	assert!(
 		folded < closing && closing < open,
@@ -19009,9 +19013,7 @@ fn a_document_read_anew_at_the_same_sequence_redraws_what_the_view_derived() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&run("Build it", "Why?"));
-	let head = with_class(&pane, "sf-work-head")[0];
-	pane.click(head);
-	pane.sync();
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), ["Build it", "Test it"]);
 	// The same ops on another document (a session read anew): the same
@@ -19027,6 +19029,7 @@ fn a_document_read_anew_at_the_same_sequence_redraws_what_the_view_derived() {
 	pane.pass(FOLDED_MS);
 	let q = pane.el("q").expect("drawn");
 	assert!(pane.app.ui.text_content(q).contains("How?"), "the block reads the new document");
+	show_work(&mut pane);
 	assert_eq!(work_lines(&pane), ["Ship it", "Test it"], "the fold read it anew");
 	for id in ["t0", "t1"] {
 		let el = pane.el(id).expect("drawn");
@@ -19070,10 +19073,9 @@ fn a_run_moved_by_a_block_before_it_keeps_its_lines_their_focus_and_the_selectio
 		answer("a"),
 	]);
 	let head = with_class(&pane, "sf-work-head")[0];
-	// Folded, a run this short lines up its steps' lines under its head.
 	let folded = work_lines(&pane);
-	pane.click(head);
-	pane.sync();
+	assert!(folded.is_empty(), "completed work starts behind its outer head");
+	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
 	let line = work_line(&pane, "Test it");
 	let q = pane.el("q").expect("drawn");
@@ -19107,9 +19109,10 @@ fn a_run_moved_by_a_block_before_it_keeps_its_lines_their_focus_and_the_selectio
 	pane.sync();
 	pane.pass(FOLDED_MS);
 	assert_eq!(work_lines(&pane), folded);
-	assert_eq!(work_line(&pane, "Test it"), line, "the line keeps its element");
+	assert!(folds(&pane, "t1"));
+	show_work(&mut pane);
+	assert_eq!(work_line(&pane, "Test it"), line, "reopening retains the same line element");
 	let t1 = pane.el("t1").expect("drawn");
-	assert!(pane.app.ui.has_class(t1, "sf-folded"));
 	assert!(pane.app.ui.attr(t1, "inert").is_none(), "no closing is left behind");
 }
 

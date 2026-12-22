@@ -389,6 +389,7 @@
 		transform: none;
 	}
 	.sf-main .sf-work-line {
+		margin-left: calc(var(--sf-work-depth, 1) * 14px);
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
@@ -469,7 +470,7 @@
 		width: 14px;
 		height: 14px;
 	}
-	.sf-work-line[data-state='error'] > .sf-work-row > .sf-work-ic {
+	.sf-work-line:is([data-state='error'], [data-state='failed']) > .sf-work-row > .sf-work-ic {
 		color: var(--sf-c-error);
 	}
 	.sf-work-line[data-kind='receipt'][data-state='done'] > .sf-work-row > .sf-work-ic {
@@ -487,7 +488,7 @@
 	}
 	.sf-work-row > .sf-work-cmd,
 	.sf-work-row > .sf-work-time {
-		font: 11.5px/17px var(--tv-font, var(--mono));
+		font: 12px/17px var(--sans);
 		white-space: nowrap;
 	}
 	/* the command and the time wait for the pointer; a line without an intent shows its command */
@@ -498,6 +499,7 @@
 		transition: opacity 0.15s var(--ease);
 	}
 	.sf-work-row > .sf-work-cmd {
+		font-family: var(--tv-font, var(--mono));
 		flex: 1 1 0;
 		min-width: 0;
 		overflow: hidden;
@@ -586,6 +588,7 @@
 @scope (.sf-main) {
 	:scope > .sf-work:not(.sf-folded) {
 		margin-top: calc(0px - var(--sf-work-gap));
+		margin-left: calc(var(--sf-work-depth, 1) * 14px);
 	}
 }
 
@@ -593,6 +596,16 @@
 	.sf-work-line.open > .sf-work-row > .sf-chev {
 		display: grid;
 		transform: none;
+	}
+	/* A batch always advertises its independent disclosure; tool details
+	   keep their own rows one level deeper. No extra card surface. */
+	.sf-work-batch > .sf-work-row > .sf-chev {
+		display: grid;
+		opacity: 1;
+	}
+	.sf-work-batch > .sf-work-row > .sf-work-cmd,
+	.sf-work-batch > .sf-work-row > .sf-work-spot {
+		display: none;
 	}
 	/* a thought shown whole reads on the lines' text column, no guide; streaming, its brain sits on
 	   their icon column and its words on their text column. Opened from its line, the line is its

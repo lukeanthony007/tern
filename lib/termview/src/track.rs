@@ -23,9 +23,15 @@ impl Grid {
 	/// device pixel, so the sub-pixel drift of blocks re-measured while
 	/// scrolling leaves it where it is drawn.
 	fn sync_ticks(&mut self, ui: &mut Document, track: f32, total: f64) {
-		let lead = self.view.view_h.mul_add(READING, self.view.scroll);
+		let lead = self.view.scroll
+			+ if self.track.compact {
+				40.0
+			} else {
+				self.view.view_h * READING
+			};
 		let scale = ui.scale;
 		let device = |y: f32| (y * scale).round();
+		let cached = self.track.compact && !self.track.dirty;
 		let Self {
 			surfaces: Surfaces { anchors, blocks, .. },
 			view: Viewport { layout, .. },
@@ -41,6 +47,31 @@ impl Grid {
 				continue;
 			};
 			let base = layout.y(row);
+			let count = block.marks.len();
+			if cached
+				&& (count == 0
+					|| tick_at
+						.get(n)
+						.is_some_and(|tick| tick.key == key && tick.index == 0)
+						&& tick_at
+							.get(n + count - 1)
+							.is_some_and(|tick| tick.key == key && tick.index == count - 1))
+			{
+				// Scrolls do not change prompt order or labels. Only search
+				// their measured offsets; the bounded painter needs no per-
+				// prompt copy or positioning work on these frames.
+				let before = block
+					.marks
+					.partition_point(|mark| base + f64::from(mark.top) <= lead);
+				if before > 0 {
+					reading = Some(n + before - 1);
+				}
+				if let Some(glide) = glide.filter(|g| g.key == key && g.index < count) {
+					target = Some(n + glide.index);
+				}
+				n += count;
+				continue;
+			}
 			for (index, mark) in block.marks.iter().enumerate() {
 				let content = base + f64::from(mark.top);
 				if content <= lead {
@@ -65,7 +96,29 @@ impl Grid {
 			}
 		}
 		tick_at.truncate(n);
-		let lit = target.or(reading);
+		self.track.dirty = false;
+		let lit = self
+			.track
+			.pointer
+			.filter(|&i| i < n)
+			.or(target)
+			.or(reading)
+			.or((n > 0).then_some(0));
+		if self.track.compact {
+			// Like the web rail, a short chapter of evenly spaced dashes.
+			// Painting is bounded by the viewport; scrubbing still reaches
+			// every prompt, including those sharing a dash.
+			let slots = rail::slots(n, self.view.view_h);
+			ui.style(self.track.bar)
+				.set(P::Height, slots as f32 * 10.0 + 4.0);
+			let marks = (0..slots).map(|slot| {
+				let at = (slot as f64 + 0.5) / slots as f64 * total;
+				overview::Mark::new(at, 0.0, overview::Tone::Landmark)
+					.lit(lit.is_some_and(|i| i * slots / n == slot))
+			});
+			overview::set_marks(ui, self.track.bar, marks);
+			return;
+		}
 		// The rail measures in content px ([`Grid::sync_bar`]).
 		let unit = total / f64::from(track);
 		let marks = self.track.tick_at.iter().enumerate().map(|(i, t)| {
@@ -107,6 +160,23 @@ impl Grid {
 		let total = self.view.layout.total();
 		let scrollable = total > self.view.view_h && !screen.alt_screen();
 		let shown = scrollable && !self.track.suppressed;
+		let compact = !ui
+			.ancestors(self.root)
+			.any(|el| ui.has_class(el, "tn-phone"))
+			&& self
+				.surfaces
+				.blocks
+				.iter()
+				.any(|block| !block.marks.is_empty());
+		if compact != self.track.compact {
+			rail::cancel(ui, self);
+			self.track.compact = compact;
+			self.track.dirty = true;
+			ui.toggle_class(self.track.bar, "turns", compact);
+			if !compact {
+				ui.style(self.track.bar).clear(P::Height);
+			}
+		}
 		ui.toggle_class(self.track.bar, "has", shown);
 		// The grid scrolls by itself: its root (`.tv`) reports the view to
 		// scroll timelines as a scroll container's offset would (a phone top
@@ -167,7 +237,7 @@ impl Grid {
 pub fn bar_down(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	ev.prevent();
 	ev.stop();
-	if rail::down(doc, root, ev) {
+	if rail::pointer_down(doc, root, ev) || rail::down(doc, root, ev) {
 		return;
 	}
 	lend(doc, root, |grid, ui, term| {
@@ -202,7 +272,7 @@ pub fn bar_down(doc: &mut Document, root: NodeId, ev: &mut Event) {
 /// ([`overview::hover`]: the one under it lengthens and names its mark).
 pub fn bar_move(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	ev.stop();
-	if rail::moved(doc, root, ev) {
+	if rail::pointer_move(doc, root, ev) || rail::moved(doc, root, ev) {
 		return;
 	}
 	lend(doc, root, |grid, ui, term| {
@@ -244,7 +314,7 @@ pub fn bar_move(doc: &mut Document, root: NodeId, ev: &mut Event) {
 /// under the thumb glides to its mark; the bar fades after the usual pause.
 pub fn bar_up(doc: &mut Document, root: NodeId, ev: &mut Event) {
 	ev.stop();
-	if rail::up(doc, root, ev) {
+	if rail::pointer_up(doc, root, ev) || rail::up(doc, root, ev) {
 		return;
 	}
 	lend(doc, root, |grid, ui, term| {

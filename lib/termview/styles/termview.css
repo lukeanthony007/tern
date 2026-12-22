@@ -1025,6 +1025,83 @@ html.tn-phone .tn-pane.agent .tv.touch .tv-step {
 			-stencil-rail-thumb 0s;
 	}
 }
+/* Desktop agent history: even prompt slots in the upper-right, below the
+   read-aloud chip's 48px resting face and its 12px inset. The regular
+   terminal scrollbar and phone scrubber retain their full-height track. */
+.tv-bar.turns {
+	top: max(72px, 12%);
+	bottom: auto;
+	max-height: calc(100% - 84px);
+	padding: 2px;
+}
+.tv-bar.has.marked.turns {
+	right: calc(var(--tv-aside, 0px) + 3px);
+	width: 20px;
+	padding: 2px;
+	border-radius: var(--r-ctl);
+	cursor: pointer;
+	-stencil-rail-thumb: transparent;
+	-stencil-rail-lit: var(--t1);
+	transition: none;
+	&.on,
+	&:hover,
+	&.drag {
+		right: calc(var(--tv-aside, 0px) + 3px);
+		padding: 2px;
+		-stencil-rail-thumb: transparent;
+		background: none;
+		backdrop-filter: none;
+		box-shadow: none;
+	}
+	&.drag {
+		cursor: grabbing;
+	}
+	&.preview .tv-grip {
+		display: block;
+	}
+	.tv-grip {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 0;
+		pointer-events: none;
+	}
+	.tv-knob {
+		display: none;
+	}
+	.tv-bubble {
+		position: absolute;
+		top: -24px;
+		right: calc(100% + 8px);
+		display: flex;
+		flex-direction: column;
+		justify-content: center;
+		gap: 4px;
+		width: 240px;
+		max-width: calc(100vw - 64px);
+		min-height: 48px;
+		padding: 10px 12px;
+		box-sizing: border-box;
+		border-radius: var(--r-card);
+		background: var(--pop-fill);
+		backdrop-filter: var(--pop-filter);
+		box-shadow: var(--pop-shadow);
+		color: var(--t1);
+		b {
+			font: 500 var(--fs-chrome) / var(--lh-chrome) var(--sans);
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+		}
+		span {
+			font: 400 var(--fs-meta) / var(--lh-chrome) var(--sans);
+			font-variant-numeric: tabular-nums;
+			color: var(--t3);
+		}
+	}
+}
+
 /* the turn rail's scrubber (rail.rs): on a phone a finger held .3s on a
    chat's rail grabs it (.scrub); the rail widens 10 → 30pt on a snappy
    spring, its ticks riding in toward the middle on its right padding with

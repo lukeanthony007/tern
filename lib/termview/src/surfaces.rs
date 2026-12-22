@@ -84,6 +84,7 @@ impl Grid {
 	pub fn set_marks(&mut self, key: SurfaceId, marks: Vec<Mark>) {
 		if let Some(block) = self.surfaces.blocks.iter_mut().find(|b| b.key == key) {
 			block.marks = marks;
+			self.track.dirty = true;
 		}
 	}
 

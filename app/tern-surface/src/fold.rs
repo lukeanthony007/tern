@@ -1,143 +1,22 @@
-//! The work fold ([`Env::fold_work`]).
+//! Inter-message work disclosure ([`Env::fold_work`]).
 //!
-//! Consecutive `main` blocks that are the agent's work read as steps under
-//! one "Worked for 12.3s" head, so the answer reads as a conversation and
-//! the work stays legible while it runs. A step is a tool call, with the
-//! thought-only replies (always a step of their own, apart from the call
-//! after them), with the blocks
-//! after it that add nothing of their
-//! own: notes and notices (chat parts `note`, `notice`; omp's Spotlight
-//! notes, usage lines and notices such as a rule applied),
-//! hidden blocks, the empty replies of requests that only called tools or
-//! were interrupted before writing (holding at most the turn's usage footer,
-//! [`footer`]), the
-//! replies holding only what the turn's reads showed (omp's `omp.reads`
-//! gallery), thought-only replies right after a thought-only reply (the
-//! chain [`crate::thoughts`] draws as one thought), and a single-job wait
-//! on the job the call right before it launched: its line would read the
-//! call's intent again, so it shows only when the step is opened
-//! ([`Step::take_wait`]). Pictures from tool
-//! results and read galleries show together under the head ([`Shots`]).
-//! A toast shows over the view,
-//! not in it (omp's status lines, such as a service tier change): the fold
-//! passes over it, neither ending a run nor folding it, so it draws its notice
-//! (a folded block draws nothing: a stub, or not mounted at all). An event
-//! is a step too
-//! ([`Event`]): what arrived while the agent worked, not what it did, a
-//! finished background agent's or job's receipt (omp's `omp.fleet.receipt`,
-//! alone or in the `omp.status-block` delivering it, with its notes) or
-//! another agent's IRC message (omp's `omp.irc.*` cards); it never ends a
-//! run, never answers and never folds one waiting for the agent to go on. The
-//! thoughts opening the reply that ends a run, before its answer, are the
-//! run's last step: they fold inside the reply, its line sits before it; the
-//! thoughts opening an answer no work comes before in the turn are a run of
-//! their own, that one step. The thoughts closing an answer, after its words
-//! (a model thinking on after a word to the user, before the work it goes on
-//! with), open the next run: its head and their line sit in the reply right
-//! before them ([`Thoughts::closing`]), and while they stream the answer is
-//! no longer being written ([`streams`]). A
-//! run of events alone gets no head (its blocks show as themselves); one step
-//! of the agent's own, a lone call or thought, does. While the agent still
-//! works on a run (nothing after it but an answer being written, no finished
-//! turn's footer in it, its last call not one the turn cut, `cancelled`:
-//! [`Header::working`]), its head reads "Working", shimmering, its chevron as
-//! once the run is done (`›` while it holds steps, `⌄` showing every one).
-//! The head's duration runs from the first step's that is no event, by its
-//! `at` (when the program says the block began), to where the last of
-//! them ended ([`ended`]: a block's `at` plus its own `took`) or its answer's
-//! `at` when that comes later, plus the thoughts opening that answer: a run a
-//! toast, an interrupt or a prompt ends still reads the time it took. Without
-//! stamps it sums the steps' `took` (a tool's, or a thought's on its thinking
-//! section), none when no step has one. Beside it, the lines the run's tools
-//! added and removed (their meta's `+N −N`, nested tools' too) read as one diff
-//! stat ([`Stat`]), and each step's line reads its own beside its text (an
-//! event's, its receipt's, adds nothing to the head's). A run sits right under
-//! the block before it; the space goes after it, before its answer.
-//! The head's counter previews its files on hover and opens a frozen
-//! [`crate::work_review`] on activation; neither action unfolds the run.
+//! Replies stay on the conversation timeline. Each intervening run of
+//! thoughts, tools and receipts has one outer disclosure. Inside it, a
+//! thought owns the following actions until the next thought, and adjacent
+//! completed tools with the same verb share an independent batch disclosure.
+//! Each tool still has its own detail disclosure. Only thought sections
+//! supplied by the transcript are rendered; no reasoning is synthesized.
 //!
-//! A step reads as one line: the tool's icon and intent (else its title, the
-//! command beside it), the command and the time on hover; thoughts read
-//! "Thought for 3s" by a brain and open their steps under it on the run's
-//! columns; while thoughts never fold ([`Env::expand_thoughts`]), a thought
-//! has no line but reads inline (`sf-work-inline`, [`Show::Inline`]): its
-//! rail's steps
-//! ([`crate::kinds::md`]) on the run's columns, the first marked by the brain
-//! and the rest by the rail's dots, the live one keeping its "Thinking…" head,
-//! and the finished thoughts of one step (a chain, [`crate::thoughts`]) on one
-//! rail, the brain on the first step shown ([`kinds::md::Seat`]), as they are
-//! when opened from their line;
-//! an event reads its own icon and words (a receipt's status glyph and
-//! "`bg_9` failed", its summary on hover; receipts delivered together the
-//! worst one's glyph and how many ended each way, "1 failed, 2 finished"; a
-//! message's bubble and "IRC ← Name", its first line on hover), the line's
-//! `data-kind` saying which (`receipt`, `irc`). A bash call that wrote files or
-//! ran an outside program ([`Access`]) carries a dot on its icon's corner, its
-//! words in the icon's tooltip.
-//! The Spotlight notes on a step (role `omp.tool.spotlight`) always fold:
-//! the line reads their star and the tokens they saved together ("★ 2.2k",
-//! [`Spot`]), always shown, and a click on it runs the first note's click
-//! action. The head shows the sum for the whole run, whether its steps are
-//! folded or shown.
-//! Which steps show ([`Projection::update`]):
-//! - a run shows its last [`RECENT`] + 1 steps, working or not, holding the
-//!   ones before them only when two or more (else they show); a thought reading
-//!   inline counts a step per step of its rail ([`Body`]), so the head holds
-//!   the first ones of a long one and its rail shows the rest
-//!   ([`kinds::md::seat`]);
-//! - while the agent works on the run ([`Header::working`]), its last step
-//!   shows whole (`sf-work-now`), and a thought still streaming whole until it
-//!   ends; once it does not, whether it answered, went on with a call, was
-//!   cancelled or interrupted, failed, or the turn ended, that step is a line
-//!   too, never whole;
-//! - the steps the head holds while others show read on a line of their own
-//!   under it (and under its pictures), over the lines that show: their tools'
-//!   icons and "+12" ([`More`]);
-//! - a click on the head, open or done, lines up every step, and folds them
-//!   back to the last few; a click on the steps it holds lines them up too;
-//! - a click on a line shows its step under it (`sf-work-open`), its
-//!   disclosures' own heads hidden: the line is its head. What they fold away
-//!   (its thoughts, a tool's hidden body) opens; a tool or card collapsed to a
-//!   preview keeps it, as outside the run, its button opening the rest. A
-//!   second click folds it back, closing what opened.
+//! Projection is independent of mounted DOM. Closed work contributes no
+//! virtual extent, while its keyed first anchor retains the outer head.
+//! Batch heads use the same source anchors, so opening work, find and reveal
+//! preserve upstream virtualization and source positions. Live steps and
+//! failures remain visible outside closed batches and the outer fold.
 //!
-//! The incremental document scan projects a run into one [`ProjectedItem`]
-//! per step. The prefix of its keyed anchor contains the head, pictures,
-//! held-steps count and line as needed. The engine reconciles that group
-//! and its extent together, including nested anchors for closing thoughts.
-//! A run's blocks carry `sf-work`,
-//! those not shown `sf-folded` (`omp-transcript.css` hides them). A folded
-//! block has no box, so `main`'s virtual container takes it as no room
-//! ([`stencil_ui::Extents::record_none`]), and stands in so before it
-//! mounts ([`State::fold_block`]): a view first showing folded work finds
-//! its window in one layout, not one per screenful of estimated blocks.
-//! A folded block the run seats decorations before (its head, pictures and
-//! held steps, a step's line, closing ones too) mounts as a stub that
-//! draws nothing; one without (a step the head holds, a folded step's
-//! blocks after its first) joins the item of the block before it
-//! ([`view::Blocks`]) and is not mounted at all, so a run holding hundreds
-//! of steps is a few of `main`'s items, not one per block.
-//! A projected line and its anchor share a source index, so find, copy and
-//! scroll use the same positions whether a step is open or folded.
-//!
-//! What folds closes rather than vanishing ([`close_el`]): a block that
-//! showed, or a line that goes, keeps its look while it gives back the room
-//! it took (its height going, its bottom margin taking the rest, [`room`]),
-//! fading and cut off from the bottom up as what follows rises. The engine
-//! owns the closing ([`stencil_ui::ExitTransition::class`]): the stylesheet
-//! plays it, the element stays inert until it has, then folds or leaves
-//! its block's prefix, and the view applies the run again ([`finish`]). A
-//! closing is never timed by the view, so a fit, sync, resize or paced
-//! mount meanwhile neither ends it early nor shows the element whole.
-//! A head or line seated as a step closes grows in where it stands
-//! ([`grow`]), so a step shown whole squishes into its line, and a block
-//! leaving a run eases from the margin the run gave it. What the user
-//! unfolds (the head's lines, a step opened from its line) grows in the
-//! same way, pushing what follows down. The disclosures a step's opening
-//! opened close once its blocks have folded.
+//! Disclosures retain their local choices through updates and virtualization.
+//! The engine owns closing transitions; no timer or viewport scan is added.
 //!
 //! [`Env::fold_work`]: crate::Env::fold_work
-//! [`Env::expand_thoughts`]: crate::Env::expand_thoughts
 
 use std::{
 	cell::RefCell,
@@ -174,7 +53,7 @@ use crate::{
 	work_changes::{self, Changes},
 };
 
-/// Steps a run shows above its last before the head holds the rest.
+/// Completed steps retained above the current step of a working run.
 const RECENT: usize = 4;
 
 /// How long the fold's own motion runs (ms): what takes a closing's place
@@ -196,9 +75,7 @@ struct HeadDom {
 	stat:         [NodeId; 2],
 	/// The Spotlight figure for all the run's steps.
 	spot:         SpotFigure,
-	/// The steps it holds while others show ([`Show::Gone`]): their tools'
-	/// icons and "+12", on a line of their own under the head and its
-	/// pictures.
+	/// Older live work, disclosed independently of the active tail.
 	more:         More,
 	/// The pictures the run's reads showed, right under the head.
 	shots:        Shots,
@@ -256,66 +133,71 @@ impl HeadDom {
 /// drawn for it.
 pub struct Head {
 	/// Mounted head DOM, built lazily when the run's first block is mounted.
-	dom:        Option<HeadDom>,
+	dom:         Option<HeadDom>,
 	/// The run's pictures from its tools and read galleries (model).
-	shots:      Vec<Shot>,
-	/// The run's steps, first to last.
-	steps:      Vec<Step>,
+	shots:       Vec<Shot>,
+	/// The run's source steps, first to last; batches never merge their data.
+	steps:       Vec<Step>,
 	/// The current item presentation, independent of mounted rows.
-	projection: Projection,
+	projection:  Projection,
 	/// The timing, state and stat of the run, once scanned.
-	header:     Option<Header>,
-	/// The agent still works on the run ([`Header::working`]): its last step
-	/// shows whole.
-	working:    bool,
+	header:      Option<Header>,
+	/// The agent still works on the run ([`Header::working`]): retain its
+	/// recent tail and show its current step whole.
+	working:     bool,
 	/// Its thoughts read inline ([`Show::Inline`]) rather than as "Thought
 	/// for 3s" lines: thoughts never fold ([`Env::expand_thoughts`]).
 	///
 	/// [`Env::expand_thoughts`]: crate::Env::expand_thoughts
-	inline:     bool,
+	inline:      bool,
 	/// The user showed every step from the head, or find revealed a step
 	/// it holds ([`Head::all`]); off, the run folds as it goes.
-	all:        bool,
+	all:         bool,
 	/// The steps the user opened from their lines, by first block id.
-	opened:     HashSet<String>,
+	opened:      HashSet<String>,
 	/// The disclosures each opened step found collapsed, by its first block
 	/// id, to close again when it folds back: those its opening opened and
 	/// those it left at their preview, which their button may open.
-	opens:      HashMap<String, Vec<String>>,
+	opens:       HashMap<String, Vec<String>>,
 	/// The lines drawn (for the steps mounted), by their step's first block
 	/// id.
-	lines:      HashMap<String, Line>,
+	lines:       HashMap<String, Line>,
+	/// Independent disclosure choices and lazily mounted heads of tool batches.
+	batches:     HashSet<String>,
+	batch_lines: HashMap<String, Line>,
 	/// The user's hand changed what the run shows ([`flip`], [`toggle`]),
 	/// or an [`apply`] began a closing: the next [`place`] grows in what it
 	/// seats, and an [`apply`] by the user's hand the blocks it unfolds.
-	moving:     bool,
+	moving:      bool,
 	/// An element of the run was closing as last applied and placed
 	/// ([`close_el`]): every sync applies the run again until none is, so a
 	/// block released mid-close still folds in the item model.
-	closing:    bool,
+	closing:     bool,
 	/// Steps opened while their blocks were stubs or not mounted, by first
 	/// block id, waiting for them to mount before opening their
 	/// disclosures.
-	pending:    HashSet<String>,
+	pending:     HashSet<String>,
 }
 
 impl Head {
 	fn empty() -> Self {
 		Self {
-			dom:        None,
-			shots:      Vec::new(),
-			steps:      Vec::new(),
-			projection: Projection::default(),
-			header:     None,
-			working:    false,
-			inline:     false,
-			all:        false,
-			opened:     HashSet::default(),
-			opens:      HashMap::default(),
-			lines:      HashMap::default(),
-			moving:     false,
-			closing:    false,
-			pending:    HashSet::default(),
+			dom:         None,
+			shots:       Vec::new(),
+			steps:       Vec::new(),
+			projection:  Projection::default(),
+			header:      None,
+			working:     false,
+			inline:      false,
+			all:         false,
+			opened:      HashSet::default(),
+			opens:       HashMap::default(),
+			lines:       HashMap::default(),
+			batches:     HashSet::default(),
+			batch_lines: HashMap::default(),
+			moving:      false,
+			closing:     false,
+			pending:     HashSet::default(),
 		}
 	}
 
@@ -325,7 +207,11 @@ impl Head {
 		if let Some(dom) = self.dom {
 			dom.remove(ui, st);
 		}
-		for line in self.lines.into_values() {
+		for line in self
+			.lines
+			.into_values()
+			.chain(self.batch_lines.into_values())
+		{
 			if ui.contains(line.el) {
 				ui.remove(line.el);
 			}
@@ -491,6 +377,7 @@ impl Head {
 			self.inline,
 			self.all,
 			&self.opened,
+			&self.batches,
 			gallery,
 		);
 	}
@@ -644,7 +531,6 @@ impl More {
 	fn build(cx: &mut Cx<'_>, key: &str) -> Self {
 		let ui = &mut *cx.ui;
 		let el = deco(ui, "sf-work-more");
-		ui.set_attr(el, "title", tr!("fold.show_the_work"));
 		let icons = [(); Self::ICONS].map(|()| {
 			let ic = el_in(ui, el, Tag::Span, "sf-work-more-ic");
 			ui.set_attr(ic, "aria-hidden", "true");
@@ -687,11 +573,17 @@ impl More {
 /// [`Show::Inline`], else none.
 #[derive(Clone, Copy)]
 struct ProjectedItem {
-	show:    Show,
-	held:    usize,
-	head:    bool,
-	gallery: bool,
-	more:    bool,
+	show:       Show,
+	held:       usize,
+	head:       bool,
+	gallery:    bool,
+	more:       bool,
+	/// The first step of the containing tool batch, including its own head.
+	batch:      Option<usize>,
+	/// This anchor carries the batch's disclosure before its tool line.
+	batch_head: bool,
+	/// Work / thought-owned actions / tool-batch children.
+	depth:      u8,
 }
 
 /// Presentation of the document steps and local disclosure state. Does not
@@ -712,55 +604,106 @@ impl Projection {
 		inline: bool,
 		all: bool,
 		opened: &HashSet<String>,
+		batches: &HashSet<String>,
 		gallery: bool,
 	) {
-		let now = |i: usize| (working && i + 1 == steps.len()) || steps[i].live;
-		let inline = |i: usize| inline && matches!(steps[i].act, Act::Thoughts);
-		let units = |i| {
-			if inline(i) && !now(i) {
-				steps[i].units()
+		self.items.clear();
+		self.held = 0;
+		let units = |step: &Step| {
+			if inline && matches!(step.act, Act::Thoughts) && !step.live {
+				step.units()
 			} else {
 				1
 			}
 		};
-		// Holding a single unit under a new count row would save no space.
-		let extra = if all {
-			0
+		let extra = steps
+			.iter()
+			.map(units)
+			.sum::<usize>()
+			.saturating_sub(RECENT + 1);
+		let mut left = if working && !all && extra >= 2 {
+			extra
 		} else {
-			(0..steps.len())
-				.map(units)
-				.sum::<usize>()
-				.saturating_sub(RECENT + 1)
+			0
 		};
-		let mut left = if extra >= 2 { extra } else { 0 };
-		self.items.clear();
-		self.held = 0;
-		for i in 0..steps.len() {
-			let n = units(i);
-			let held = if now(i) { 0 } else { left.min(n) };
-			left -= held;
-			self.held += held;
-			let show = if now(i) {
+		let mut thought = false;
+		for (i, step) in steps.iter().enumerate() {
+			let now = (working && i + 1 == steps.len())
+				|| step.live
+				|| matches!(&step.act, Act::Call(c) if matches!(c.status.as_str(), "running" | "pending"));
+			let failed = step.failed();
+			let n = units(step);
+			let held = if all || now || failed {
+				0
+			} else if working {
+				let held = left.min(n);
+				left -= held;
+				held
+			} else {
+				n
+			};
+			let show = if now {
 				Show::Now
 			} else if held == n {
 				Show::Gone
-			} else if inline(i) {
-				Show::Inline
-			} else if opened.contains(&steps[i].ids[0]) {
+			} else if opened.contains(&step.ids[0]) {
 				Show::Open
+			} else if inline && matches!(step.act, Act::Thoughts) {
+				Show::Inline
 			} else {
 				Show::Line
 			};
+			if matches!(step.act, Act::Thoughts) {
+				thought = true;
+			}
+			self.held += held;
 			self.items.push(ProjectedItem {
 				show,
 				held,
 				head: i == 0,
 				gallery: i == 0 && gallery,
 				more: false,
+				batch: None,
+				batch_head: false,
+				depth: if thought && !matches!(step.act, Act::Thoughts) {
+					2
+				} else {
+					1
+				},
 			});
 		}
-		if self.held > 0 && self.items.iter().any(|item| item.show != Show::Gone) {
-			self.items[0].more = true;
+		if !all {
+			if working && self.held > 0 && self.items.iter().any(|item| item.show != Show::Gone) {
+				self.items[0].more = true;
+			}
+			return;
+		}
+		let mut start = 0;
+		while start < steps.len() {
+			let Some(verb) = steps[start].batch_verb() else {
+				start += 1;
+				continue;
+			};
+			let mut end = start + 1;
+			while end < steps.len()
+				&& steps[end].batch_verb() == Some(verb)
+				&& self.items[end].show != Show::Now
+			{
+				end += 1;
+			}
+			if end - start > 1 && self.items[start].show != Show::Now {
+				let open = batches.contains(&steps[start].ids[0]);
+				for item in &mut self.items[start..end] {
+					item.batch = Some(start);
+					item.depth += 1;
+					if !open {
+						item.show = Show::Gone;
+						item.held = 1;
+					}
+				}
+				self.items[start].batch_head = true;
+			}
+			start = end;
 		}
 	}
 }
@@ -1233,6 +1176,8 @@ impl SpotFigure {
 /// What a tool call's line reads.
 #[derive(PartialEq)]
 struct Call {
+	/// Completed calls sharing this verb can fold together.
+	batch:       Option<(&'static str, &'static str)>,
 	/// The tool's icon.
 	icon:        Option<Icon>,
 	/// The verb ("Bash"), else the tool's name.
@@ -1675,6 +1620,7 @@ pub fn sync(cx: &mut Cx<'_>, region: NodeId, changed: &[String], unfolded: bool)
 		open_pending(cx.ui, cx.st, key);
 		mount_head(cx, key, region);
 		mount_lines(cx, key, region);
+		mount_batch_lines(cx, key, region);
 		// A block virtualized away mid-close still needs to finish folding
 		// in the item model; other runs already have their virtual marks.
 		apply(cx.ui, cx.st, key, closing.contains(key));
@@ -1812,6 +1758,7 @@ fn forget_tail(cx: &mut Cx<'_>, old: &[Checkpoint], runs: &[Run], force: bool) -
 			head.all = old.all;
 			head.opened = std::mem::take(&mut old.opened);
 			head.opens = std::mem::take(&mut old.opens);
+			head.batches = std::mem::take(&mut old.batches);
 			old.remove(cx.ui, cx.st);
 			cx.st.transcript.folds.insert(key.clone(), head);
 		}
@@ -1875,6 +1822,13 @@ fn draw_run(cx: &mut Cx<'_>, key: &str, run: Run) {
 		for (_, line) in head.lines.extract_if(|id, _| !firsts.contains(id.as_str())) {
 			cx.ui.remove(line.el);
 		}
+		for (_, line) in head
+			.batch_lines
+			.extract_if(|id, _| !firsts.contains(id.as_str()))
+		{
+			cx.ui.remove(line.el);
+		}
+		head.batches.retain(|id| firsts.contains(id.as_str()));
 		head.opened.retain(|id| firsts.contains(id.as_str()));
 		head.opens.retain(|id, _| firsts.contains(id.as_str()));
 		head.steps = run.steps;
@@ -2066,6 +2020,100 @@ fn mount_lines(cx: &mut Cx<'_>, key: &str, region: NodeId) {
 	cx.st.transcript.folds.insert(key, head);
 	// Reinserting the head can change the order in which find scans the runs.
 	cx.st.transcript.fold_index.changed();
+}
+
+/// Register a mounted batch anchor before the outer disclosure opens. A
+/// run made entirely of one batch needs no new virtual items on that click.
+fn mount_batch_lines(cx: &mut Cx<'_>, key: &str, region: NodeId) {
+	let missing = |cx: &Cx<'_>, head: &Head, i: usize| {
+		let step = &head.steps[i];
+		let Some(verb) = step.batch_verb() else {
+			return false;
+		};
+		!head.batch_lines.contains_key(&step.ids[0])
+			&& (i == 0 || head.steps[i - 1].batch_verb() != Some(verb))
+			&& head.steps.get(i + 1).and_then(Step::batch_verb) == Some(verb)
+			&& cx
+				.st
+				.nodes
+				.get(&step.at)
+				.is_some_and(|m| slot(cx.ui, m.el, region).is_some())
+	};
+	let Some(head) = cx.st.transcript.folds.get(key) else {
+		return;
+	};
+	let Some(first) = (0..head.steps.len()).find(|&i| missing(cx, head, i)) else {
+		return;
+	};
+	let Some((key, mut head)) = cx.st.transcript.folds.remove_entry(key) else {
+		return;
+	};
+	for i in first..head.steps.len() {
+		if i != first && !missing(cx, &head, i) {
+			continue;
+		}
+		let step = &head.steps[i];
+		let el = deco(cx.ui, "sf-work-line");
+		cx.ui.add_class(el, "sf-work-batch");
+		for kind in [EventKind::Click, EventKind::KeyDown] {
+			let (key, id) = (key.clone(), step.ids[0].clone());
+			cx.on(el, kind, move |st, ui, ev| {
+				if kind == EventKind::KeyDown && !matches!(ev.key, Some(Key::Enter | Key::Space)) {
+					return;
+				}
+				ev.stop();
+				ev.prevent();
+				if kind == EventKind::Click && view::click_selected(ui) {
+					return;
+				}
+				if let Some(head) = st.transcript.folds.get_mut(&key) {
+					if !head.batches.remove(&id) {
+						head.batches.insert(id.clone());
+					}
+					head.moving = true;
+				}
+				refold(ui, st, &key);
+			});
+		}
+		head
+			.batch_lines
+			.insert(step.ids[0].clone(), Line { el, body: None, open: None });
+	}
+	cx.st.transcript.folds.insert(key, head);
+}
+
+/// Paints a batch without discarding any tool's individual detail disclosure.
+fn draw_batch(ui: &mut UiDocument, line: &mut Line, steps: &[Step], open: bool, depth: u8) {
+	let Some((verb, object)) = steps.first().and_then(Step::batch_verb) else {
+		return;
+	};
+	let el = line.el;
+	let body = line.body.get_or_insert_with(|| line_body(ui, el));
+	let label = format!("{verb} {} {object}", steps.len());
+	ui.set_text(body.text, &label);
+	ui.set_attr(line.el, "aria-label", label);
+	ui.set_attr(line.el, "aria-expanded", if open { "true" } else { "false" });
+	ui.toggle_class(line.el, "open", open);
+	ui.style(line.el).var("--sf-work-depth", usize::from(depth));
+	let stat = steps
+		.iter()
+		.filter_map(|step| match &step.act {
+			Act::Call(call) => Some(call.stat),
+			_ => None,
+		})
+		.fold(Stat::default(), |sum, stat| sum + stat);
+	stat.draw(ui, body.stat);
+	let took = steps
+		.iter()
+		.filter_map(|step| step.took)
+		.reduce(|a, b| a + b);
+	ui.set_text(body.time, &took.map_or_default(|ms| clock::format(ms, Format::Short)));
+	let icon = steps[0].icon();
+	if body.icon != icon {
+		chips::set_icon(ui, body.ic, icon);
+		body.icon = icon;
+	}
+	line.open = Some(open);
 }
 
 /// Mounts the line of step `step` (its first block id) of the run at `run`,
@@ -2366,6 +2414,7 @@ fn disclosure(st: &State, id: &str) -> Option<String> {
 /// (its blocks' heights changed).
 fn refold(ui: &mut UiDocument, st: &mut State, key: &str) {
 	st.transcript.fold_index.changed();
+	st.transcript.fold_touched.insert(key.to_owned());
 	if let Some(head) = st.transcript.folds.get_mut(key) {
 		head.project(!head.shots.is_empty());
 	}
@@ -2403,8 +2452,14 @@ pub fn open(ui: &mut UiDocument, st: &mut State, chain: &[&str]) -> bool {
 	}
 	if held > 0 {
 		head.show_all(true);
+		head.project(!head.shots.is_empty());
 	}
-	head.opened.insert(head.steps[i].ids[0].clone());
+	if let Some(batch) = head.projection.items[i].batch {
+		head.batches.insert(head.steps[batch].ids[0].clone());
+	}
+	let first = head.steps[i].ids[0].clone();
+	head.opened.insert(first.clone());
+	head.pending.insert(first);
 	refold(ui, st, &key);
 	true
 }
@@ -2439,15 +2494,6 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 		if dom.painted_all != Some(all) {
 			ui.toggle_class(dom.el, "open", all);
 			ui.set_attr(dom.label, "aria-expanded", expanded(all));
-			ui.set_attr(
-				dom.el,
-				"title",
-				if all {
-					tr!("fold.fold_the_work")
-				} else {
-					tr!("fold.show_the_work")
-				},
-			);
 			dom.painted_all = Some(all);
 		}
 	}
@@ -2461,7 +2507,9 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 	// The rails whose seats change: the first steps the head holds, and the
 	// rails of a step that read on from one another.
 	let mut seats: Vec<(String, Seat)> = Vec::new();
-	for (step, &ProjectedItem { show, held, head: first, .. }) in head.steps.iter().zip(plan) {
+	for (step, &ProjectedItem { show, held, head: first, batch_head, depth, .. }) in
+		head.steps.iter().zip(plan)
+	{
 		let notes = step.spot.as_ref().map_or(&[][..], |s| &s.ids[..]);
 		if model {
 			// The block the step's decorations sit before starts a unit of
@@ -2470,6 +2518,11 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 			// closes or will close as it showed ([`place`]). Its other
 			// blocks carry none.
 			let lined = show.line()
+				|| batch_head
+				|| head.batch_lines.get(&step.ids[0]).is_some_and(|line| {
+					ui.is_exiting(line.el)
+						|| (ms.is_some() && ui.parent(line.el).is_some() && shown(ui, line.el))
+				})
 				|| head.lines.get(&step.ids[0]).is_some_and(|line| {
 					ui.is_exiting(line.el)
 						|| (ms.is_some() && ui.parent(line.el).is_some() && shown(ui, line.el))
@@ -2560,6 +2613,7 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 			}
 			if let Some(el) = el.filter(|_| !closes) {
 				ui.toggle_class(el, "sf-work", true);
+				ui.style(el).var("--sf-work-depth", usize::from(depth));
 				ui.toggle_class(el, "sf-folded", folded);
 				ui.toggle_class(el, "sf-work-now", show == Show::Now);
 				ui.toggle_class(el, "sf-work-open", show == Show::Open);
@@ -2649,11 +2703,17 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 			.get(&step.at)
 			.and_then(|m| Some((m.el, slot(ui, m.el, region)?)));
 		let line = head.lines.get(&step.ids[0]).map(|l| l.el);
+		if let Some(line) = line {
+			ui.style(line)
+				.var("--sf-work-depth", usize::from(item.depth));
+		}
+		let batch = head.batch_lines.get(&step.ids[0]).map(|l| l.el);
 		let more_el = head.dom.as_ref().map(|dom| dom.more.el);
 		let Some((block, slot)) = block else {
 			// The engine released this keyed prefix with its block.
 			for el in line
 				.into_iter()
+				.chain(batch)
 				.chain(item.head.then_some(more_el).flatten())
 			{
 				stay(ui, el);
@@ -2670,6 +2730,36 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 			exiting |= closes;
 			closes
 		});
+		let batched = batch.is_some_and(|el| {
+			if item.batch_head {
+				stay(ui, el);
+				true
+			} else {
+				let showed = ui.parent(el) == Some(slot) && shown(ui, el);
+				let closes = close_el(ui, el, showed, ms, zoom, leaves_when_closed(el, key, closed));
+				exiting |= closes;
+				closes
+			}
+		});
+		if item.batch_head
+			&& let Some(start) = item.batch
+		{
+			let end = head.projection.items[start..]
+				.iter()
+				.take_while(|p| p.batch == Some(start))
+				.count()
+				+ start;
+			let id = &head.steps[start].ids[0];
+			if let Some(line) = head.batch_lines.get_mut(id) {
+				draw_batch(
+					ui,
+					line,
+					&head.steps[start..end],
+					head.batches.contains(id),
+					item.depth - 1,
+				);
+			}
+		}
 		// The first step's: its head, the run's pictures, the steps it holds,
 		// then its line.
 		let more = item.head
@@ -2684,7 +2774,7 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 					closes
 				}
 			});
-		let mut decos = [NodeId::default(); 4];
+		let mut decos = [NodeId::default(); 5];
 		let mut n = 0;
 		if let Some(dom) = &head.dom {
 			if item.head {
@@ -2700,6 +2790,10 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 				n += 1;
 			}
 		}
+		if let Some(batch) = batch.filter(|_| batched) {
+			decos[n] = batch;
+			n += 1;
+		}
 		if let Some(line) = line.filter(|_| lined) {
 			decos[n] = line;
 			n += 1;
@@ -2714,7 +2808,7 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 		ui.set_projected_item_prefix(slot, block, &decos[..n]);
 		// No longer in the prefix, it closes no more.
 		let more = item.head.then_some(more_el).flatten();
-		for el in line.into_iter().chain(more) {
+		for el in line.into_iter().chain(batch).chain(more) {
 			if ui.parent(el).is_none() {
 				stay(ui, el);
 			}
@@ -3184,6 +3278,25 @@ impl Step {
 		Self { ids: t.ids, live: t.live, ..Self::new(&at, t.took, Act::Thoughts) }
 	}
 
+	/// Failed calls and receipts never disappear behind an outer work fold.
+	fn failed(&self) -> bool {
+		match &self.act {
+			Act::Call(call) => matches!(call.status.as_str(), "error" | "failed"),
+			Act::Event(event) => event.state == Some("error"),
+			Act::Thoughts => false,
+		}
+	}
+
+	/// Busy, failed, cancelled and unknown tools always stand alone.
+	fn batch_verb(&self) -> Option<(&'static str, &'static str)> {
+		match &self.act {
+			Act::Call(call) if matches!(call.status.as_str(), "done" | "success" | "completed") => {
+				call.batch
+			},
+			_ => None,
+		}
+	}
+
 	/// What the head counts it as ([`Projection::update`]): its bodies' rail
 	/// steps, at least one.
 	fn units(&self) -> usize {
@@ -3535,6 +3648,7 @@ fn call(doc: &Document, node: &Node, title: Option<&str>) -> Work {
 	};
 	let intent_only = kinds::tool::wait_with_details(p);
 	let call = Call {
+		batch: kinds::work::batch_verb(name),
 		icon: icons::for_role(&format!("omp.tool.{name}")),
 		title: if let Some(spans) = &wait_title {
 			text::plain(spans)

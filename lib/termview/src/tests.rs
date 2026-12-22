@@ -61,6 +61,8 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		doc.update(0.0);
 		grid.show_bar(&mut doc);
 		grid.sync_bar(&mut doc, &screen, None);
+		doc.update(0.0);
+		grid.sync_bar(&mut doc, &screen, None);
 		let geometry = |doc: &Document, grid: &Grid| {
 			overview::geometry(doc, grid.track.bar).expect("the bar is a rail")
 		};
@@ -97,6 +99,71 @@ fn minimap_and_thumb_reset_when_overflow_ends_or_alt_screen_starts() {
 		assert_eq!(grid.track.tick_at.len(), 1);
 		assert_eq!(geometry(&doc, &grid), shown);
 	}
+}
+
+#[test]
+fn dense_chat_rail_groups_paint_but_keeps_every_prompt_reachable() {
+	assert_eq!(rail::slots(10_000, 600.0), 20);
+	assert_eq!(rail::slots(3, 600.0), 3);
+	assert_eq!(rail::slots(0, 600.0), 0);
+	// A long session shares painted dashes, never navigation targets.
+	for turn in [0, 1, 4_999, 5_000, 9_998, 9_999] {
+		let y = (turn as f32 + 0.5) / 10_000.0 * 200.0;
+		assert_eq!(rail::turn_at(10_000, y, 200.0), Some(turn));
+	}
+	assert_eq!(rail::turn_at(10_000, -10.0, 200.0), Some(0));
+	assert_eq!(rail::turn_at(10_000, 250.0, 200.0), Some(9_999));
+	assert_eq!(rail::turn_at(0, 0.0, 200.0), None);
+	assert_eq!(rail::turn_at(3, 0.0, 0.0), None);
+}
+
+#[test]
+fn dense_chat_rail_paints_bounded_even_slots_despite_uneven_turn_heights() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let mut grid = Grid::mount(&mut doc, body);
+	doc.set_style(grid.root(), "width:800px;height:600px");
+	let screen = stencil_term::Screen::new(80, 24);
+	let key = SurfaceId::new(1).unwrap();
+	grid.block(&mut doc, key);
+	grid.set_marks(
+		key,
+		(0..10_000)
+			.map(|i| Mark {
+				top:   if i < 5_000 {
+					i as f32
+				} else {
+					50_000.0 + i as f32
+				},
+				reply: None,
+				label: Rc::from("prompt"),
+			})
+			.collect(),
+	);
+	grid.surfaces.anchors.push((0, key));
+	grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 80_000.0 }], &[]);
+	grid.view.view_h = 600.0;
+	doc.update(0.0);
+	grid.sync_bar(&mut doc, &screen, None);
+	doc.update(0.0);
+	grid.sync_bar(&mut doc, &screen, None);
+	let geometry = overview::geometry(&doc, grid.track.bar).unwrap();
+	assert_eq!(grid.track.tick_at.len(), 10_000);
+	assert_eq!(geometry.marks.len(), 20);
+	let spacing = geometry.marks[1].0 - geometry.marks[0].0;
+	assert!(spacing >= 9.0 && spacing <= 11.0);
+	for pair in geometry.marks.windows(2) {
+		assert!(((pair[1].0 - pair[0].0) - spacing).abs() < 0.1);
+	}
+	// Dropping chat marks restores the ordinary terminal scrollbar.
+	grid.set_marks(key, Vec::new());
+	grid.sync_bar(&mut doc, &screen, None);
+	assert!(!doc.has_class(grid.track.bar, "turns"));
+	assert!(!doc.has_class(grid.track.bar, "marked"));
 }
 
 /// A program served nowhere: the test hands the terminal its output.
