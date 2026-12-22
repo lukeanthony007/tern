@@ -1,8 +1,16 @@
 /* The reading session is one surface: a corner chip grows into its controls.
    Its material is shared with Carly's actual glass pill in carly.css. */
-@scope (#reading-player) {
+@scope (.reading-player) {
 	:scope {
-		position: fixed;
+		position: absolute;
+		--rd-w: 208px;
+		--rd-h: 48px;
+		width: var(--rd-w);
+		height: var(--rd-h);
+		max-width: calc(100% - 24px);
+		max-height: calc(100% - 24px);
+		left: calc(12px + max(0px, 100% - 24px - var(--rd-w)) * var(--rd-x, 1));
+		top: calc(12px + max(0px, 100% - 24px - var(--rd-h)) * var(--rd-y, 0));
 		z-index: 95;
 		zoom: var(--tn-zoom, 1);
 		border-radius: 24px;
@@ -10,16 +18,19 @@
 		color: var(--t1);
 		font: 13px/16px var(--sans);
 		-stencil-backdrop-sense: auto;
-		transform-origin: 100% 100%;
-	}
-	:scope[hidden], [hidden] { display: none; }
-	:scope.moored {
+		transform-origin: 100% 0%;
 		transition:
 			left 500ms spring(500ms, 0), top 500ms spring(500ms, 0),
 			width 500ms spring(500ms, 0), height 500ms spring(500ms, 0),
 			border-radius 500ms spring(500ms, 0), box-shadow 180ms var(--ease);
 	}
-	:scope.expanded { border-radius: 22px; }
+	[hidden] { display: none; }
+	:scope.expanded {
+		--rd-w: 336px;
+		--rd-h: 184px;
+		border-radius: 22px;
+	}
+	:scope.expanded.failed { --rd-h: 224px; }
 	:scope.dragging {
 		cursor: grabbing;
 		box-shadow: var(--lift-shadow);

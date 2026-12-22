@@ -111,6 +111,11 @@ impl Audio {
 		}
 	}
 
+	pub(super) fn pause(&mut self) {
+		self.state.lock().paused = true;
+		let _ = self.wake.try_send(());
+	}
+
 	pub(super) fn toggle(&mut self) {
 		let mut state = self.state.lock();
 		if state.complete && state.cursor >= state.frames as f64 && state.frames != 0 {

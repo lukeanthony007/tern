@@ -1,5 +1,5 @@
-//! One local reading per window. The transcript may scroll away, recycle
-//! its rows or close without taking the player or its controls with it.
+//! Players live with their panes, not the scrolling transcript rows.
+//! Only one voice plays at a time; the others keep their position.
 
 mod audio;
 mod player;
@@ -7,6 +7,8 @@ mod player;
 use std::sync::Arc;
 
 use audio::Audio;
+use stencil_ui::{Document, NodeId};
+use tern_plugins::replica::slots::{Slot, resolve};
 
 use super::Tern;
 
@@ -31,7 +33,8 @@ enum Control {
 
 #[derive(Default)]
 pub(super) struct Reading {
-	player:   player::Player,
+	pane:     u64,
+	root:     NodeId,
 	audio:    Option<Audio>,
 	text:     Option<Arc<str>>,
 	title:    String,
@@ -42,23 +45,34 @@ pub(super) struct Reading {
 	duration: f64,
 	speed:    f64,
 	next:     f64,
-	frame:    (f32, f32, f32),
 }
 
-pub(super) fn mount(app: &mut Tern) {
-	player::mount(app);
-}
-
-pub(super) fn start(app: &mut Tern, text: String) {
-	let reading = &mut app.reading;
-	if reading.text.as_deref() == Some(text.as_str()) {
+pub(super) fn start(app: &mut Tern, pane: u64, text: String) {
+	let Some(body) = app
+		.stage
+		.pane_root(pane)
+		.and_then(|node| resolve(&app.ui, node, Slot::Body))
+	else {
+		return;
+	};
+	if let Some(reading) = app
+		.readings
+		.iter()
+		.find(|r| r.pane == pane && r.text.as_deref() == Some(&text))
+	{
 		let action = match reading.phase {
 			Some(Phase::Failed | Phase::Finished | Phase::Paused) => Control::Toggle,
 			_ => Control::Close,
 		};
-		control(app, action);
+		control(app, reading.root, action);
 		return;
 	}
+	pause_others(app, pane);
+	if let Some(i) = app.readings.iter().position(|r| r.pane == pane) {
+		close(app, i);
+	}
+	let root = player::mount(&mut app.ui, body);
+	let mut reading = Reading { pane, root, ..Reading::default() };
 	reading.title = text
 		.lines()
 		.next()
@@ -69,12 +83,27 @@ pub(super) fn start(app: &mut Tern, text: String) {
 		.collect();
 	reading.text = Some(text.into());
 	reading.speed = 1.;
-	reading.expanded = false;
-	begin(app);
+	begin(&mut app.ui, &mut reading, app.session.ephemeral());
+	app.readings.push(reading);
 }
 
-fn begin(app: &mut Tern) {
-	let reading = &mut app.reading;
+fn close(app: &mut Tern, i: usize) {
+	let reading = app.readings.swap_remove(i);
+	app.ui.remove(reading.root);
+}
+
+fn pause_others(app: &mut Tern, pane: u64) {
+	for r in &mut app.readings {
+		if r.pane != pane && matches!(r.phase, Some(Phase::Playing | Phase::Loading)) {
+			if let Some(audio) = &mut r.audio {
+				audio.pause();
+			}
+			refresh(&mut app.ui, r);
+		}
+	}
+}
+
+fn begin(doc: &mut Document, reading: &mut Reading, silent: bool) {
 	let Some(text) = &reading.text else { return };
 	// Stop the previous output before asking the voice for the next reply.
 	reading.audio = None;
@@ -82,25 +111,34 @@ fn begin(app: &mut Tern) {
 	reading.error.clear();
 	reading.position = 0.;
 	reading.duration = 0.;
-	let mut audio = Audio::start(Arc::clone(text), app.session.ephemeral());
+	let mut audio = Audio::start(Arc::clone(text), silent);
 	audio.set_speed(reading.speed);
 	reading.audio = Some(audio);
-	refresh(app);
+	refresh(doc, reading);
 }
 
-fn control(app: &mut Tern, action: Control) {
-	let reading = &mut app.reading;
+fn control(app: &mut Tern, root: NodeId, action: Control) {
+	let Some(i) = app.readings.iter().position(|r| r.root == root) else {
+		return;
+	};
+	if matches!(action, Control::Close) {
+		return close(app, i);
+	}
+	if matches!(
+		(action, app.readings[i].phase),
+		(Control::Toggle, Some(Phase::Finished | Phase::Failed | Phase::Paused))
+			| (Control::Seek(_) | Control::Skip(_), Some(Phase::Finished))
+	) {
+		let pane = app.readings[i].pane;
+		pause_others(app, pane);
+	}
+	let reading = &mut app.readings[i];
 	match (action, &mut reading.audio) {
-		(Control::Close, _) => {
-			reading.audio = None;
-			reading.text = None;
-			reading.title.clear();
-			reading.error.clear();
-			reading.phase = None;
-			reading.expanded = false;
-		},
+		(Control::Close, _) => unreachable!(),
 		(Control::Expand, _) => reading.expanded = !reading.expanded,
-		(Control::Toggle, None) if reading.phase == Some(Phase::Failed) => return begin(app),
+		(Control::Toggle, None) if reading.phase == Some(Phase::Failed) => {
+			return begin(&mut app.ui, reading, app.session.ephemeral());
+		},
 		(_, None) => return,
 		(Control::Toggle, Some(audio)) => audio.toggle(),
 		(Control::Seek(seconds), Some(audio)) => audio.seek(seconds),
@@ -116,11 +154,10 @@ fn control(app: &mut Tern, action: Control) {
 			audio.set_speed(reading.speed);
 		},
 	}
-	refresh(app);
+	refresh(&mut app.ui, reading);
 }
 
-fn refresh(app: &mut Tern) {
-	let r = &mut app.reading;
+fn refresh(doc: &mut Document, r: &mut Reading) {
 	if let Some(audio) = &mut r.audio {
 		match audio.poll() {
 			Ok(phase) => {
@@ -137,25 +174,20 @@ fn refresh(app: &mut Tern) {
 		}
 	}
 	if matches!(r.phase, Some(Phase::Loading | Phase::Playing)) {
-		r.next = app.ui.now + 80.;
-		app.ui.wake_at(r.next);
+		r.next = doc.now + 80.;
+		doc.wake_at(r.next);
 	}
-	app.reading.frame = frame(app);
-	player::sync(app);
-}
-
-fn frame(app: &Tern) -> (f32, f32, f32) {
-	(app.ui.viewport.w, app.ui.viewport.h, super::zoom::factor(app))
+	player::sync(doc, r);
 }
 
 pub(super) fn tick(app: &mut Tern) {
-	let Some(phase) = app.reading.phase else {
-		return;
-	};
-	if matches!(phase, Phase::Loading | Phase::Playing) && app.ui.now >= app.reading.next {
-		refresh(app);
-	} else if app.reading.frame != frame(app) {
-		app.reading.frame = frame(app);
-		player::sync(app);
-	}
+	app.readings.retain_mut(|r| {
+		if !app.ui.contains(r.root) {
+			return false;
+		}
+		if matches!(r.phase, Some(Phase::Loading | Phase::Playing)) && app.ui.now >= r.next {
+			refresh(&mut app.ui, r);
+		}
+		true
+	});
 }

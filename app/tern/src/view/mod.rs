@@ -629,9 +629,9 @@ pub struct Tern {
 	pub git:                  git::Git,
 	/// Carly, the assistant: her pill, last answer and agent.
 	pub carly:                carly::Carly,
-	/// The reply being read aloud, independent of transcript scrolling.
+	/// Open read-aloud players, keyed by the originating pane.
 	#[cfg(desktop)]
-	reading:                  reading::Reading,
+	readings:                 Vec<reading::Reading>,
 	/// The window half of this machine's plugins ([`crate::plugins`]).
 	pub plugins:              crate::plugins::Window,
 	/// The remote hosts' plugin style sheets ([`plugins::sync_css`]).
@@ -956,7 +956,7 @@ impl Tern {
 			git,
 			carly: carly::Carly::default(),
 			#[cfg(desktop)]
-			reading: reading::Reading::default(),
+			readings: Vec::new(),
 			#[cfg(native)]
 			plugins: crate::plugins::Window::default(),
 			#[cfg(wasm)]
@@ -1009,8 +1009,6 @@ impl Tern {
 		files::band::mount(&mut app);
 		prefs::mount(&mut app);
 		carly::mount(&mut app);
-		#[cfg(desktop)]
-		reading::mount(&mut app);
 		link::mount(&mut app);
 
 		// Compose the existing presentation hosts once. A view subscribes to

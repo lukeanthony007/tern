@@ -33,7 +33,7 @@
 }
 
 /* Reading uses the same material as Carly, without mounting her assistant. */
-@scope (#carly.tn-carly, #reading-player) {
+@scope (#carly.tn-carly, .reading-player) {
 	.cy-pill, :scope.rd-glass {
 		background: var(--pop-fill);
 		backdrop-filter: var(--pop-filter);
