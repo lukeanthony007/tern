@@ -19,7 +19,7 @@ use crate::{
 	view::{
 		self, Tern,
 		commands::Command,
-		menus,
+		files, menus,
 		reactive::{self, Change, Phase, Reaction},
 		tabbar,
 	},
@@ -55,6 +55,41 @@ struct Side {
 	config:  Sidebar,
 }
 struct Sides([Side; 2]);
+struct DesktopRoot(NodeId);
+
+fn set_files_open(app: &mut Tern, open: bool) {
+	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+		return;
+	};
+	if open {
+		select(app, root, View::Explorer);
+	} else if let Some(mut sides) = app.ui.take_state::<Sides>(root) {
+		if let Some(side) = sides
+			.0
+			.iter_mut()
+			.find(|side| side.config.active == View::Explorer)
+		{
+			side.config.visible = false;
+			reveal(&mut app.ui, side, false);
+		}
+		save(app, root, sides);
+	}
+}
+
+fn files_menu(app: &mut Tern, from: NodeId) {
+	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+		return;
+	};
+	let index = app.ui.state::<Sides>(root).and_then(|sides| {
+		sides
+			.0
+			.iter()
+			.position(|side| side.config.active == View::Explorer)
+	});
+	if let Some(index) = index {
+		menu(app, root, index, from);
+	}
+}
 
 fn button(
 	app: &mut Tern,
@@ -183,27 +218,34 @@ fn menu(app: &mut Tern, root: NodeId, i: usize, from: NodeId) {
 }
 
 fn show(app: &mut Tern, root: NodeId, i: usize, side: &mut Side) {
+	if app.ui.contains(app.tree.root)
+		&& app
+			.ui
+			.ancestors(app.tree.root)
+			.any(|node| node == side.content)
+	{
+		files::park(app);
+	}
 	app.ui.set_text(side.content, "");
 	let v = side.config.active;
+	if v == View::Explorer {
+		let body = node(&mut app.ui, side.content, "ws-body ws-files");
+		files::embed(app, body);
+		return;
+	}
 	let head = node(&mut app.ui, side.content, "ws-header");
 	let picker = ui!(retain &mut app.ui, head =>
 		<button class="ws-view" aria-haspopup="menu" aria-label={v.label()}><i:{v.icon()}/></button>
 	);
-	let label = ui!(retain &mut app.ui, picker => <span>{v.label()}</span>);
+	ui!(retain &mut app.ui, picker => <span>{v.label()}</span>);
 	ui!(retain &mut app.ui, picker => <i:chev/>);
 	app.ui.on_event(picker, EventKind::Click, move |doc, _| {
 		view::defer(doc, move |app| menu(app, root, i, picker))
 	});
 	let body = node(&mut app.ui, side.content, "ws-body");
 	match v {
-		View::Explorer | View::Docs => {
-			if v == View::Explorer {
-				button(app, head, Icon::Refresh, "Refresh files", move |app| {
-					explorer::refresh(app, body)
-				});
-			}
-			explorer::mount(app, body, label, v == View::Docs);
-		},
+		View::Explorer => unreachable!("Explorer embeds the native Files pane"),
+		View::Docs => explorer::mount(app, body),
 		View::Agents | View::Inbox => {
 			if v == View::Agents {
 				button(app, head, Icon::Pen, "New agent", |app| Command::NewAgentBlock.run(app));
@@ -263,6 +305,9 @@ pub(super) fn mount(
 ) {
 	let body = app.ui.body();
 	let root = node(&mut app.ui, body, "su-container ws-leading");
+	let html = app.ui.root();
+	app.ui.set_state(html, DesktopRoot(root));
+	files::desktop(app, set_files_open, files_menu);
 	let end = node(&mut app.ui, body, "su-container ws-trailing");
 	bars.extend([root, end]);
 	let sides = [(&config.left, "left", 0), (&config.right, "right", 1)].map(|(base, edge, i)| {
@@ -297,6 +342,7 @@ pub(super) fn mount(
 	});
 	app.ui.set_state(root, Sides(sides));
 	button(app, root, Icon::Sidebar, "Toggle left sidebar", move |app| toggle(app, root, 0));
+	view::sessions::mount_sidebar(app, root);
 	for &tool in &config.end {
 		match tool {
 			Tool::Inbox => {

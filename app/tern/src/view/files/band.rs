@@ -124,7 +124,7 @@ fn pick(app: &mut Tern, tab: FilesTab) {
 
 /// Whether the pane has views to switch: a git checkout, with View tabs on.
 fn views(app: &Tern) -> bool {
-	super::in_repo(app) && app.session.settings.file_tree.view_tabs
+	!super::embedded(app) && super::in_repo(app) && app.session.settings.file_tree.view_tabs
 }
 
 /// Whether the control shows the views in the band beside the shown pane.

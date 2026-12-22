@@ -1,8 +1,52 @@
-/* Workspace sidebar's Explorer and Docs trees (view/surfaces/desktop/explorer.rs): ink rows on the glass the
+/* Workspace sidebar's Docs tree (view/surfaces/desktop/explorer.rs): ink rows on the glass the
    sidebar inherits. A row is chevron · icon · name · git letter; hover lays a neutral plate, nothing is accented.
    Dotfiles read quieter; a changed file tints its name and shows its letter at the trailing edge. */
 @scope (html) {
 html.lay-tiles.tn-desktop {
+	/* The Explorer owns the native pane's room. Its retained tree, git views,
+	   filtering and operations are unchanged; no second stage inset or grip. */
+	.ws-files {
+		position: relative;
+		overflow: hidden;
+	}
+	.ws-files > .ft.embedded {
+		position: relative;
+		inset: auto;
+		z-index: auto;
+		width: 100%;
+		flex: 1;
+		min-width: 0;
+		min-height: 0;
+		background: none;
+		box-shadow: none;
+		border-radius: 0;
+		.ft-head,
+		.ft-filter,
+		.ft-main,
+		.ft-foot {
+			/* The desktop frame already scales its contents. */
+			zoom: 1;
+		}
+		.ft-grip,
+		.ft-hide {
+			display: none;
+		}
+		.ft-body {
+			padding-bottom: 0;
+			scroll-padding-bottom: 0;
+		}
+		.ft-head {
+			--ft-kept: 0;
+			&.pinned {
+				--ft-kept: 1;
+			}
+		}
+		.ws-files-menu {
+			flex: none;
+			opacity: 1;
+			scale: 1;
+		}
+	}
 	.ws-explorer {
 		--ex-row: 28px;
 		--ex-ic: 16px;

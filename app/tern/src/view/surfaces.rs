@@ -137,6 +137,7 @@ pub(super) fn sync(app: &mut Tern) {
 	}
 	let next = desired.map(<[Surface]>::to_vec);
 	if let Some(old) = app.ui.take_state::<Mounted>(html) {
+		super::files::park(app);
 		for bar in old.bars {
 			app.ui.remove(bar);
 		}
@@ -468,13 +469,17 @@ mod tests {
 		let panel = app.ui.rect(app.regions.panel).raw();
 		assert_eq!((panel.x, panel.y, panel.w), (207.0, 38.0, 596.0));
 		let focus = app.session.focus_id();
-		let toggle = app.ui.query_all(".ws-leading button").unwrap()[0];
+		let toggle = app.ui.query_all(".ws-leading .ws-button").unwrap()[0];
+		let selector = app.ui.get_element_by_id("ws-session").unwrap();
+		let chip = app.ui.rect(selector).raw();
+		assert!(chip.w > 0.0 && chip.x + chip.w <= panel.x);
 		app.ui.click(toggle);
 		app.drain_deferred();
 		app.render();
 		app.ui.update(2000.0);
 		let panel = app.ui.rect(app.regions.panel).raw();
 		assert_eq!((panel.x, panel.w), (0.0, 803.0));
+		assert_eq!(app.ui.rect(selector).raw().w, 0.0);
 		assert_eq!(app.session.focus_id(), focus);
 		app.ui.set_viewport(480.0, 600.0, 1.0);
 		app.ui.update(3000.0);
@@ -488,6 +493,37 @@ mod tests {
 		assert_eq!(saved[0]["frame"]["saved"][1]["width"], 215);
 		spec[0]["frame"]["right"]["views"][1] = serde_json::json!("tabs");
 		assert!(crate::settings::surfaces::read(spec).unwrap().is_none());
+	}
+
+	#[test]
+	fn files_toggle_reuses_the_explorer_and_never_takes_a_second_inset() {
+		use crate::view::files;
+
+		let mut spec = desktop_spec();
+		spec[0]["frame"]["left"]["active"] = "explorer".into();
+		spec[0]["frame"]["left"]["views"][0] = "explorer".into();
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(spec).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1200.0, 700.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let tree = app.ui.query_all(".ws-left .ft").unwrap()[0];
+		let width = app.ui.rect(tree).raw().w;
+		assert!((width - 201.0).abs() < 1.0, "{width}");
+		assert_eq!(files::room(&app), 0.0);
+		files::toggle(&mut app);
+		app.ui.update(2000.0);
+		assert!(!files::is_open(&app));
+		assert_eq!(app.ui.rect(app.regions.panel).raw().x, 0.0);
+		files::toggle(&mut app);
+		app.ui.update(3000.0);
+		assert!(files::is_open(&app));
+		assert_eq!(app.ui.query_all(".ft").unwrap().as_slice(), &[tree]);
+		assert_eq!(files::room(&app), 0.0);
 	}
 
 	#[test]

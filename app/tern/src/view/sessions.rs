@@ -36,16 +36,26 @@ struct SwitchSession;
 /// Mounts the button (after the tab bar).
 pub fn mount(app: &mut Tern) {
 	let lead = tabbar::lead(app);
-	let ui = &mut app.ui;
+	button(&mut app.ui, lead, "tn-session-tab");
+	app.sessions = Sessions;
+}
+
+#[cfg(native)]
+pub(super) fn mount_sidebar(app: &mut Tern, lead: NodeId) {
+	let bar = button(&mut app.ui, lead, "ws-session");
+	app.ui.mount_component::<Sessions>(bar, ());
+}
+
+fn button(ui: &mut Document, lead: NodeId, id: &'static str) -> NodeId {
 	let bar = ui!(retain ui, lead =>
-		<button id="tn-session-tab" class="tn-session-tab" on:click={SwitchSession}/>
+		<button id={id} class="tn-session-tab" on:click={SwitchSession}/>
 	);
 	ui.on_action::<SwitchSession>(bar, |doc, _| {
 		super::defer(doc, |app| palette::open_scope(app, palette::Scope::Sessions));
 		true
 	});
 	panedrag::attach_space(ui, bar, None);
-	app.sessions = Sessions;
+	bar
 }
 
 pub(in crate::view) fn install(app: &mut Tern) {
@@ -70,8 +80,9 @@ impl RetainedComponent for Sessions {
 		let Some(chip) = doc.use_context::<SessionChip>(bar).cloned() else {
 			return;
 		};
+		let hidden = chip.hidden && doc.get_element_by_id("tn-session-tab") == Some(bar);
 		ui!(patch doc, bar =>
-			<button hidden={chip.hidden} title={format!("{} · {}", chip.name, Command::SwitchSession.title())}
+			<button hidden={hidden} title={format!("{} · {}", chip.name, Command::SwitchSession.title())}
 				aria-label={chip.name.as_str()}
 				aria-description={stencil_i18n::tr!("core.sessions.switch_session")} aria-haspopup="dialog">
 				<i:stack/>
@@ -91,6 +102,21 @@ pub(super) fn bar(app: &Tern) -> NodeId {
 /// Where the session switcher's popovers open: the button, else (while
 /// [`hidden`]) the active tab.
 pub fn anchor(app: &Tern) -> NodeId {
+	if let Some(button) = app.ui.get_element_by_id("ws-session")
+		&& let Some([crate::settings::surfaces::Surface::Desktop { frame }]) =
+			super::surfaces::plan(app)
+	{
+		return if frame
+			.saved
+			.as_ref()
+			.map_or(&frame.left, |sides| &sides[0])
+			.visible
+		{
+			button
+		} else {
+			tabbar::anchor(app)
+		};
+	}
 	if hidden(app) {
 		tabbar::anchor(app)
 	} else {

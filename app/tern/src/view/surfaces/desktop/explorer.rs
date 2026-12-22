@@ -1,5 +1,5 @@
-//! The Workspace sidebar's Explorer and Docs bodies: the focused local
-//! pane's folder (Docs: its project's documentation) as an expandable tree.
+//! The Workspace sidebar's Docs body: the focused local pane's project
+//! documentation as an expandable tree. Explorer uses the native Files pane.
 //!
 //! Each body owns one `stencil-files` worker, started the first time a local
 //! pane is focused. Listings, watcher deltas and git status arrive on the
@@ -36,10 +36,6 @@ const DOCS: &[&str] = &["md", "mdx", "markdown", "txt", "rst", "adoc", "org"];
 
 /// One body's folder state, held on the body node.
 struct Explorer {
-	/// Lists only folders and documentation files, rooted at the project.
-	docs:    bool,
-	/// The span naming the shown folder.
-	title:   NodeId,
 	/// The rows' container.
 	list:    NodeId,
 	worker:  Option<Worker>,
@@ -87,7 +83,7 @@ impl Explorer {
 		while let Some(event) = self.worker.as_ref().and_then(Worker::try_recv) {
 			match event {
 				Event::Resolved { dir, root } => {
-					if self.docs && dir == self.pane {
+					if dir == self.pane {
 						self.open(root);
 						changed = true;
 					}
@@ -144,9 +140,6 @@ impl Explorer {
 
 	/// Whether `ix` shows in this body.
 	fn shows(&self, ix: NodeIx) -> bool {
-		if !self.docs {
-			return true;
-		}
 		let flags = self.tree.flags(ix);
 		if flags.has(Flags::HIDDEN) || flags.has(Flags::IGNORED) {
 			return false;
@@ -219,15 +212,12 @@ impl Reaction for Follow {
 	}
 }
 
-/// Mounts the tree into `body` (one per body); `title` names its root.
-/// `docs` lists only folders and documentation under the project root.
-pub(super) fn mount(app: &mut Tern, body: NodeId, title: NodeId, docs: bool) {
+/// Mounts the project's documentation tree into `body`.
+pub(super) fn mount(app: &mut Tern, body: NodeId) {
 	let list = app.ui.create(Tag::Div);
 	app.ui.add_classes(list, "ws-explorer");
 	app.ui.append(body, list);
 	app.ui.set_state(body, Explorer {
-		docs,
-		title,
 		list,
 		worker: None,
 		host: hosts::LOCAL,
@@ -244,31 +234,6 @@ pub(super) fn mount(app: &mut Tern, body: NodeId, title: NodeId, docs: bool) {
 	reactive::install::<Follow>(&mut app.ui, list, body);
 	sync(app, body);
 	render(app, body);
-}
-
-/// Lists every shown folder again and re-reads git status.
-pub(super) fn refresh(app: &mut Tern, body: NodeId) {
-	let Some(state) = app.ui.state_mut::<Explorer>(body) else {
-		return;
-	};
-	if state.pending > 0 || state.error.is_some() || state.root.is_none() {
-		return;
-	}
-	let mut dirs = vec![state.tree.root()];
-	let mut at = 0;
-	while let Some(&dir) = dirs.get(at) {
-		at += 1;
-		let open = state
-			.tree
-			.kids(dir)
-			.iter()
-			.filter(|&&k| state.tree.is_open(k) && state.tree.load(k) == Load::Loaded);
-		dirs.extend(open);
-	}
-	for dir in dirs {
-		state.send(Request::List { dir: state.tree.rel(dir), prio: Prio::Visible });
-	}
-	state.send(Request::Refresh);
 }
 
 /// Follows the focused pane's folder when it is on this machine; a remote
@@ -307,12 +272,7 @@ fn sync(app: &mut Tern, body: NodeId) {
 	let Some(state) = app.ui.state_mut::<Explorer>(body) else {
 		return;
 	};
-	if state.docs {
-		state.send(Request::Resolve { dir: state.pane.clone() });
-	} else {
-		let dir = state.pane.clone();
-		state.open(dir);
-	}
+	state.send(Request::Resolve { dir: state.pane.clone() });
 	render(app, body);
 }
 
@@ -353,7 +313,7 @@ fn render(app: &mut Tern, body: NodeId) {
 	let Some(state) = app.ui.state::<Explorer>(body) else {
 		return;
 	};
-	let (title, list) = (state.title, state.list);
+	let list = state.list;
 	let shown = state.root.as_ref().unwrap_or(&state.pane);
 	let name = shown
 		.file_name()
@@ -367,9 +327,6 @@ fn render(app: &mut Tern, body: NodeId) {
 	let mut rows = Vec::new();
 	if state.pending == 0 && state.root.is_some() {
 		state.rows(state.tree.root(), 0, &mut rows);
-	}
-	if !state.docs {
-		app.ui.set_text(title, &name);
 	}
 	ui!(patch &mut app.ui, list =>
 		<div class="ws-explorer" role="tree" aria-label={name.as_str()}>
