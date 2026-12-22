@@ -746,7 +746,15 @@ impl Document {
 			return;
 		}
 		if std::mem::replace(&mut self.node_mut(node).input.cursor, cursor) != cursor {
-			self.input.cursor_changed(node);
+			// Hover updates pause during a press. A key can change the capture
+			// owner's cursor without another pointer move.
+			if explicit_capture(self) == Some(node)
+				&& let Some(pos) = self.input.pointer
+			{
+				update_cursor(self, pos);
+			} else {
+				self.input.cursor_changed(node);
+			}
 		}
 	}
 

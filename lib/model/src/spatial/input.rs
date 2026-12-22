@@ -510,6 +510,27 @@ impl Viewport {
 		self.hover(None)
 	}
 
+	fn steering(&self) -> bool {
+		self.pilot.active() && self.drag.is_some_and(|drag| drag.buttons & TURN != 0)
+	}
+
+	fn steering_cursor(doc: &mut Document, el: NodeId, hidden: bool) {
+		doc.set_cursor(el, hidden.then_some(stencil_ui::Cursor::None));
+		if hidden {
+			// Window blur and scene replacement can stop flight without a key-up.
+			doc.on_refresh(move |doc| {
+				if !doc.contains(el) {
+					return true;
+				}
+				if doc.window_focused() && doc.painted::<Self>(el).is_some_and(|v| v.steering()) {
+					return false;
+				}
+				doc.set_cursor(el, None);
+				true
+			});
+		}
+	}
+
 	pub(super) fn input(doc: &mut Document, ev: &mut Event) {
 		use EventKind as E;
 		let el = ev.current;
@@ -521,11 +542,15 @@ impl Viewport {
 			return;
 		};
 		let capture = v.drag.is_some();
+		let steering = v.steering();
 		if ev.kind == E::FocusOut {
 			let active = v.pilot.active();
 			drop(v);
 			if active {
 				doc.painted_mut::<Self>(el).unwrap().pilot = Pilot::default();
+				if steering {
+					Self::steering_cursor(doc, el, false);
+				}
 			}
 			return;
 		}
@@ -570,7 +595,11 @@ impl Viewport {
 				}
 				view.pilot.fast = ev.mods.shift;
 				let leave = view.hover(None);
+				let now_steering = view.steering();
 				drop(v);
+				if steering != now_steering {
+					Self::steering_cursor(doc, el, now_steering);
+				}
 				if let Some(action) = leave {
 					doc.emit(el, action);
 				}
@@ -649,7 +678,11 @@ impl Viewport {
 		)
 		.then(|| v.hover(None))
 		.flatten();
+		let now_steering = v.steering();
 		drop(v);
+		if steering != now_steering {
+			Self::steering_cursor(doc, el, now_steering);
+		}
 		if let Some(leave) = leave {
 			doc.emit(el, leave);
 		}
@@ -934,6 +967,54 @@ mod tests {
 		assert!((distance(Pilot::W | Pilot::A, false) * 2f32.sqrt() - straight).abs() < 1e-4);
 		assert!((distance(Pilot::W, true) - straight * 3.).abs() < 1e-4);
 		assert_eq!(distance(Pilot::W | Pilot::S, false), 0.);
+	}
+
+	#[test]
+	fn steering_hides_the_pointer_only_while_both_inputs_are_held() {
+		use stencil_ui::Cursor;
+		let (mut doc, el) = mount();
+		let mut graph = scene();
+		graph.constellation = Some(Constellation {
+			charges: vec![-10.; 3],
+			springs: vec![Spring { distance: 16., strength: 1. }],
+			range:   100.,
+			stars:   0,
+		});
+		assert!(Viewport::show(&mut doc, el, graph));
+		doc.focus(el);
+		let right = PointerButton::Secondary;
+		let release = |doc: &mut Document, c| {
+			doc.handle_input(InputEvent::KeyUp {
+				key:      Key::Char(c),
+				mods:     Modifiers::default(),
+				physical: Default::default(),
+			});
+		};
+		let check = |doc: &mut Document, hidden| {
+			doc.update(doc.now + 17.);
+			assert_eq!(doc.input().cursor() == Cursor::None, hidden);
+		};
+		pull(&mut doc, 100., 100., 0., right);
+		check(&mut doc, false);
+		press(&mut doc, Key::Char('w'));
+		check(&mut doc, true);
+		press(&mut doc, Key::Char('a'));
+		release(&mut doc, 'w');
+		check(&mut doc, true);
+		release(&mut doc, 'a');
+		check(&mut doc, false);
+		lift(&mut doc, 100., 100., right);
+		press(&mut doc, Key::Char('s'));
+		check(&mut doc, false);
+		pull(&mut doc, 100., 100., 10., right);
+		check(&mut doc, true);
+		lift(&mut doc, 110., 100., right);
+		check(&mut doc, false);
+		pull(&mut doc, 110., 100., 0., right);
+		check(&mut doc, true);
+		doc.blur();
+		doc.dispatch_pending();
+		check(&mut doc, false);
 	}
 
 	#[test]
