@@ -16,7 +16,7 @@
 		&:has(.ws-left.folded) { --ws-left-space: 0px; }
 		&:has(.ws-right.folded) { --ws-right-space: 0px; }
 		&.glass {
-			--bg-2: rgb(from color-mix(in srgb, var(--tn-bg-2), black var(--ws-shade)) r g b / var(--tn-panel-a));
+			--bg-2: rgb(from color-mix(in srgb, var(--tn-bg-2), black var(--ws-shade)) r g b / var(--tn-page-a));
 			.tn-stage .tn-pane:not(.pip, .glimpse) {
 				--bg-3: rgb(from color-mix(in srgb, var(--tv-bg), black var(--ws-block)) r g b / var(--tn-pane-a, 1));
 				--tn-card-edge: none;
