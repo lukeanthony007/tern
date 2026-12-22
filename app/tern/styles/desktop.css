@@ -11,7 +11,12 @@
 		--ws-start: var(--ws-bar);
 		--ws-end: var(--ws-bar);
 		--ws-row: calc(var(--ws-top) + var(--ws-h) + var(--ws-top));
-		&:has(.ws-left.window:not(.folded)) { --ws-start: calc(min(var(--ws-left), var(--ws-limit)) + var(--ws-gap)); }
+		&:has(.ws-left:not(.folded)) {
+			--ws-start: calc(min(var(--ws-left), var(--ws-limit)) + var(--ws-gap));
+			#tabbar { left: var(--ws-start); }
+			.ws-leading { width: calc(min(var(--ws-left), var(--ws-limit)) - var(--ws-bar) - var(--ws-bar)); }
+		}
+		&:has(.ws-left.folded) #ws-session { display: none; }
 		&:has(.ws-right.window:not(.folded)) { --ws-end: calc(min(var(--ws-right), var(--ws-limit)) + var(--ws-gap)); }
 		&:has(.ws-left.folded) { --ws-left-space: 0px; }
 		&:has(.ws-right.folded) { --ws-right-space: 0px; }
@@ -32,7 +37,16 @@
 			left: calc(var(--ws-start) + var(--ws-btn) + 4px);
 			right: calc(var(--ws-end) + var(--ws-tools));
 		}
-		.ws-leading { left: var(--ws-start); }
+		.ws-leading { left: var(--ws-bar); }
+		#ws-session {
+			min-width: 0;
+			flex: 0 1 auto;
+			margin: 0;
+			height: var(--ws-btn);
+			&::after { display: none; }
+			.ico { flex: none; }
+			.nm { min-width: 0; max-width: none; }
+		}
 		.ws-trailing { right: var(--ws-end); gap: 4px; }
 		.ws-slot { display: flex; flex: none; }
 		.ws-button, .ws-view, .ws-tabs button {

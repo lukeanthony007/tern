@@ -143,6 +143,8 @@ struct Slide {
 /// The current folder and selection shown by [`FilesPane`].
 #[derive(Clone, Debug, Default, PartialEq)]
 struct HeadProps {
+	/// The pane is hosted by the desktop Explorer sidebar.
+	embedded:   bool,
 	/// A root is open.
 	has_root:   bool,
 	/// Root name (or resolving folder name when pending).
@@ -200,6 +202,7 @@ struct PaneProps {
 #[derive(Clone)]
 pub(super) enum TreeAction {
 	SwitchToggle,
+	DesktopMenu(NodeId),
 	ChooseTab(FilesTab),
 	TogglePin,
 	MoreMenu(NodeId),
@@ -278,12 +281,20 @@ impl RetainedComponent for FilesPane {
 		ui!(patch doc, root =>
 			<nav class="ft"
 				class:offline={head.offline}
+				class:embedded={head.embedded}
 				class:tabs={head.view_tabs}
 				class:t-changes={head.tab == FilesTab::Changes}
 				class:t-refs={head.tab == FilesTab::Refs}
 				aria-label={stencil_i18n::tr!("files_carly.files_mod.files")}>
 				<header class="ft-head" class:pinned={head.pinned}
 					style:--ft-pb={head.plugins.len()}>
+					if head.embedded {
+						<button class="icon-btn ft-hb ws-files-menu" aria-label="Switch sidebar view"
+							title="Switch sidebar view" aria-haspopup="menu"
+							on:click={|doc, ev| { doc.emit(ev.current, TreeAction::DesktopMenu(ev.current)); }}>
+							<i:chev/>
+						</button>
+					}
 					<button class="ft-title" type="button" disabled={(!head.in_repo).then_some(true)}
 						title={head.has_root.then_some(head.name.as_str())}
 						on:click={TreeAction::SwitchToggle}>
@@ -438,6 +449,11 @@ impl RetainedComponent for FilesPane {
 pub struct TreeView {
 	/// The mounted pane. Its component owns its slots.
 	pub root:     NodeId,
+	/// Desktop Explorer host; the retained pane parks at the stage when its view
+	/// changes.
+	host:         Option<NodeId>,
+	/// Desktop shell actions, installed while its frame mounts.
+	desktop:      Option<Desktop>,
 	/// The zoom the rows were last filled at (0 before the first fill).
 	zoom:         f32,
 	/// The body's scroll offset at the last fill, in the sheet's px: a new
@@ -504,6 +520,41 @@ pub struct TreeView {
 	pub flyout:   flyout::Flyout,
 	/// The phone's page ([`phone`]).
 	pub phone:    phone::Page,
+}
+
+struct Desktop {
+	set_open: fn(&mut Tern, bool),
+	menu:     fn(&mut Tern, NodeId),
+}
+
+/// Installs the desktop shell's actions without coupling the native tree to its
+/// layout.
+pub(in crate::view) fn desktop(
+	app: &mut Tern,
+	set_open: fn(&mut Tern, bool),
+	menu: fn(&mut Tern, NodeId),
+) {
+	app.tree.desktop = Some(Desktop { set_open, menu });
+}
+
+/// Keeps the native component alive before removing its sidebar ancestors.
+pub(in crate::view) fn park(app: &mut Tern) {
+	if app.tree.host.is_some() && mounted(app) {
+		app.ui.append(app.stage.root(), app.tree.root);
+	}
+	app.tree.host = None;
+}
+
+/// Gives the movable Explorer body the existing native pane.
+pub(in crate::view) fn embed(app: &mut Tern, host: NodeId) {
+	app.tree.host = Some(host);
+	if mounted(app) {
+		app.ui.append(host, app.tree.root);
+	}
+}
+
+fn embedded(app: &Tern) -> bool {
+	app.ui.has_class(app.ui.root(), "tn-desktop")
 }
 
 /// Walks only direct children along `path` (fixed slots of [`FilesPane`]),
@@ -574,7 +625,16 @@ pub fn has_focus(app: &Tern) -> bool {
 /// Whether the pane is on (what the toggles show: the window's own state
 /// when it keeps one, [`TreeView::own`], else the setting); it shows unless
 /// [`unreadable`].
-pub const fn is_open(app: &Tern) -> bool {
+pub fn is_open(app: &Tern) -> bool {
+	if embedded(app) {
+		return app.tree.host.is_some_and(|host| {
+			app.ui.contains(host)
+				&& !app
+					.ui
+					.ancestors(host)
+					.any(|node| app.ui.has_class(node, "folded"))
+		});
+	}
 	match app.tree.own {
 		Some(open) => open,
 		None => app.session.settings.file_tree.open,
@@ -589,7 +649,7 @@ fn unreadable(app: &Tern) -> bool {
 
 /// Whether the pane shows: on, and not [`unreadable`].
 pub fn shows(app: &Tern) -> bool {
-	is_open(app) && !unreadable(app)
+	is_open(app) && (embedded(app) || !unreadable(app))
 }
 
 /// Whether the pane follows a git checkout (its Changes and Refs tabs
@@ -685,6 +745,12 @@ fn focus_tab(app: &mut Tern) {
 fn on_tree_action(app: &mut Tern, action: &TreeAction) -> bool {
 	match action {
 		TreeAction::SwitchToggle => switch::toggle(app),
+		TreeAction::DesktopMenu(from) => {
+			if let Some(desktop) = &app.tree.desktop {
+				let menu = desktop.menu;
+				menu(app, *from);
+			}
+		},
 		TreeAction::ChooseTab(tab) => switch::choose(app, *tab),
 		TreeAction::TogglePin => toggle_pin(app),
 		TreeAction::MoreMenu(node) => menu::more(app, *node),
@@ -719,7 +785,12 @@ fn mount(app: &mut Tern) {
 	let stage = app.stage.root();
 	let stride = rows::stride(app);
 	let props = pane_props(app, in_repo(app));
-	let root = app.ui.mount_component::<FilesPane>(stage, props);
+	let parent = app
+		.tree
+		.host
+		.filter(|&host| app.ui.contains(host))
+		.unwrap_or(stage);
+	let root = app.ui.mount_component::<FilesPane>(parent, props);
 	app.tree.root = root;
 	let tabs = part(&app.ui, root, &["ft-head", "ft-views"]).expect("mounted Files pane tabs");
 	let items = items(app).expect("mounted Files pane items");
@@ -806,6 +877,13 @@ pub fn toggle(app: &mut Tern) {
 /// Shows or hides the pane, keeping the setting (a window with a state of its
 /// own keeps that instead: [`TreeView::own`]).
 pub fn set_open(app: &mut Tern, open: bool) {
+	if embedded(app)
+		&& let Some(desktop) = &app.tree.desktop
+	{
+		let set_open = desktop.set_open;
+		set_open(app, open);
+		return;
+	}
 	if let Some(own) = &mut app.tree.own {
 		*own = open;
 		app.render();
@@ -947,7 +1025,7 @@ pub fn sync(app: &mut Tern) {
 		filetree::follow(&mut app.session);
 	}
 	drag::sync_meta(app);
-	let shows = open && !unreadable(app);
+	let shows = open && (embedded(app) || !unreadable(app));
 	sync_width(app, shows);
 	let root = app.tree.root;
 	app.ui.toggle_class(root, "on", shows);
@@ -1100,6 +1178,17 @@ fn sync_view(app: &mut Tern) {
 /// them on their spring. A slide under way turns around from where it
 /// shows.
 fn sync_width(app: &mut Tern, open: bool) {
+	if embedded(app) {
+		if app.tree.width != Some((0, false)) || app.tree.slide.is_some() || app.tree.away {
+			stop_slide(app);
+			come_back(app);
+			glide(app, false);
+			make_room(app, (0, false));
+			app.tree.width = Some((0, false));
+		}
+		app.tree.open = open;
+		return;
+	}
 	let width = clamp_width(app, app.session.settings.file_tree.width);
 	let panel = app.ui.viewport.w;
 	let over = open && panel - f32::from(width) < NARROW;
@@ -1280,6 +1369,9 @@ pub fn room(app: &Tern) -> f32 {
 /// slide took it) stays out of sight. It comes back on [`land`].
 pub fn depart(app: &mut Tern) -> Option<NodeId> {
 	let node = app.tree.root;
+	if embedded(app) {
+		return None;
+	}
 	if app.tree.away {
 		app.ui.add_class(node, "away");
 		return None;
@@ -1385,6 +1477,7 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 				.map_or_else(|| d.display().to_string(), |n| n.to_string_lossy().into_owned())
 		});
 		return HeadProps {
+			embedded: embedded(app),
 			has_root: false,
 			name: pending.clone().unwrap_or_default(),
 			pending: pending.is_some(),
@@ -1401,6 +1494,7 @@ fn head_props(app: &Tern, in_repo: bool) -> HeadProps {
 		.tab()
 		.is_some_and(|t| files.pins.contains_key(&t.id));
 	HeadProps {
+		embedded: embedded(app),
 		has_root: true,
 		name: root
 			.key
