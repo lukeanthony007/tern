@@ -59,7 +59,7 @@ use super::{
 };
 use crate::{
 	Backdrop, Chrome, Cursor, DRect, DSize, DVec2, Decorations, KeepAwake, Level, Vec2,
-	WindowOptions, app_identity,
+	WindowOptions,
 	linux::{
 		GpuSurface,
 		window::{Edge, States, Win, outward},
@@ -179,7 +179,7 @@ impl Xdg {
 		let xdg = globals.wm_base.get_xdg_surface(surface, &wl.qh, id);
 		let toplevel = xdg.get_toplevel(&wl.qh, id);
 		toplevel.set_title(self.title.borrow().clone());
-		toplevel.set_app_id(app_identity().id.clone());
+		toplevel.set_app_id(crate::linux::window_class().to_owned());
 		if let (Some(manager), Some(icon)) = (&globals.icons, wl.toplevel_icon()) {
 			manager.set_icon(&toplevel, Some(icon));
 		}
@@ -279,7 +279,7 @@ impl Layer {
 			surface,
 			output.as_ref(),
 			LAYER,
-			app_identity().id.clone(),
+			crate::linux::window_class().to_owned(),
 			&wl.qh,
 			id,
 		);
@@ -1218,7 +1218,7 @@ impl Toplevel {
 			token.set_serial(wl.seat.serial.get(), seat);
 			token.set_surface(&focused.surface);
 		}
-		token.set_app_id(app_identity().id.clone());
+		token.set_app_id(crate::linux::window_class().to_owned());
 		token.commit();
 	}
 

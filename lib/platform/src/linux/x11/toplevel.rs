@@ -213,8 +213,7 @@ impl Toplevel {
 			super::fail(&format!("cannot create an X window: {err}"));
 		}
 		let atoms = &x.atoms;
-		let app = app_identity();
-		let class = format!("{0}\0{0}\0", app.id);
+		let class = format!("{0}\0{0}\0", crate::linux::window_class());
 		let _ = xcb.change_property8(
 			PropMode::REPLACE,
 			window,

@@ -1711,6 +1711,10 @@ pub const WEB_VIEWS: stencil_window::WebViewPolicy = stencil_window::WebViewPoli
 pub fn boot(args: &[String], mode: Mode) -> Result<Tern, String> {
 	stencil_secrets::boot(mode);
 	let headless = mode == Mode::Headless;
+	#[cfg(target_os = "linux")]
+	if !headless && let Some(class) = desktop_class() {
+		stencil_platform::set_window_class(class);
+	}
 	// Listing the installed font families is a round trip to the font
 	// server: beside the boot, before the first text layout needs it.
 	#[cfg(target_os = "macos")]
@@ -1966,6 +1970,16 @@ fn forwarded(mut args: Vec<String>, typed: bool) -> Vec<String> {
 	args
 }
 
+/// Only a composed profile supplies a desktop entry of its own. Read it
+/// on restart too, when the window skips the normal single-instance path.
+#[cfg(target_os = "linux")]
+fn desktop_class() -> Option<String> {
+	let dir = std::env::var_os(crate::settings::CONFIG_DIR_ENV)?;
+	let class = std::fs::read_to_string(Path::new(&dir).join("style-window-class")).ok()?;
+	let id = class.strip_prefix("style-")?;
+	(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(class)
+}
+
 /// Hands this window launch to the Tern already running for this user's
 /// session daemon; whether one took it, its main thread opening or raising
 /// a window for it (this process then exits).
@@ -1990,6 +2004,12 @@ pub fn hand_over() -> bool {
 	let Some(lock) = instance_lock(&args) else {
 		return false;
 	};
+	#[cfg(target_os = "linux")]
+	if matches!(args.as_slice(), [flag, _] if flag == "--dir") && desktop_class().is_some() {
+		// Style supplies --dir for a cold start, not a request to open a
+		// second empty terminal alongside the desktop already running.
+		return !stencil_platform::single_instance(&lock, vec![ACTIVATE_FLAG.to_owned()]);
+	}
 	!stencil_platform::single_instance(&lock, forwarded(args, typed()))
 }
 

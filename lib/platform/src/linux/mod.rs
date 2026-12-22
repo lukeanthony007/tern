@@ -70,6 +70,20 @@ pub use wayland::on_presentation_error;
 
 use crate::{App, HostError, WindowOptions};
 
+static WINDOW_CLASS: OnceLock<String> = OnceLock::new();
+
+/// Match a hosted application's launcher without changing the host's
+/// service, credential or desktop-registration identity.
+pub fn set_window_class(class: String) {
+	let _ = WINDOW_CLASS.set(class);
+}
+
+fn window_class() -> &'static str {
+	WINDOW_CLASS
+		.get()
+		.map_or_else(|| crate::app_identity().id.as_str(), String::as_str)
+}
+
 /// The display server the process's windows are on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
