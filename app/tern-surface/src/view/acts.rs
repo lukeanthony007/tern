@@ -50,6 +50,34 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 			continue;
 		}
 		match act.as_str() {
+			#[cfg(desktop)]
+			"surface-read-aloud" if Props(node.props()).str("role") == Some("omp.turn.copy") => {
+				if let Some(answer) = read_answer(cx.doc(), node) {
+					let mut text = String::new();
+					for child in cx.doc().children(answer) {
+						if child.kind() != Kind::Md
+							|| is_thought(child)
+							|| Props(child.props()).flag("hidden")
+						{
+							continue;
+						}
+						if let Some(source) = Props(child.props()).str("text") {
+							if !text.is_empty() {
+								text.push_str("\n\n");
+							}
+							text.push_str(source);
+						}
+					}
+					text.truncate(text.trim_end().len());
+					let leading = text.len() - text.trim_start().len();
+					if leading != 0 {
+						text.drain(..leading);
+					}
+					if !text.is_empty() {
+						cx.st.out.push(Output::ReadAloud(text));
+					}
+				}
+			},
 			"toggle" => {
 				if !cx.st.toggle(cx.ui, &id) {
 					send_action(cx, &id, node, &act, None, mods);
@@ -134,6 +162,86 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 			},
 			_ => send_action(cx, &id, node, &act, None, mods),
 		}
+	}
+}
+
+/// The copy footer's reply, never a prompt, thought or tool.
+#[cfg(desktop)]
+fn read_answer<'a>(doc: &'a Document, copy: &Node) -> Option<&'a Node> {
+	let row = doc.get(copy.parent()?)?;
+	let answer = doc.get(row.parent()?)?;
+	(part::chat(answer) == Some(part::Chat::Reply) && !Props(answer.props()).flag("hidden"))
+		.then_some(answer)
+}
+
+/// Retains only a speaker and its source node id, not another copy of the
+/// reply. The markdown is collected only when the user presses it.
+#[cfg(desktop)]
+pub(super) fn read_footer(cx: &mut Cx<'_>, node: &Node, slot: NodeId) {
+	if node.kind() != Kind::Row {
+		return;
+	}
+	let copy = (!cx.env.phone)
+		.then(|| {
+			cx.doc().children(node).find(|n| {
+				Props(n.props()).str("role") == Some("omp.turn.copy")
+					&& !Props(n.props()).flag("hidden")
+					&& read_answer(cx.doc(), n).is_some()
+			})
+		})
+		.flatten();
+	let existing = cx
+		.ui
+		.children(slot)
+		.iter()
+		.copied()
+		.find(|&el| cx.ui.has_class(el, "sf-read-aloud"));
+	let Some(copy) = copy else {
+		if let Some(el) = existing {
+			cx.ui.remove(el);
+		}
+		return;
+	};
+	let Some(owner) = cx.st.nodes.get(copy.id()).map(|m| m.el) else {
+		return;
+	};
+	let el = existing.unwrap_or_else(|| {
+		let el = cx.ui.create(Tag::Span);
+		cx.ui.add_class(el, "sf-deco");
+		cx.ui.add_class(el, "sf-icon");
+		cx.ui.add_class(el, "sf-read-aloud");
+		cx.ui.add_class(el, "sf-act");
+		cx.ui.set_attr(el, "data-role", "omp.turn.read");
+		cx.ui.set_attr(el, "role", "button");
+		let label = tr!("reading.read_aloud");
+		cx.ui.set_attr(el, "title", label.clone());
+		cx.ui.set_attr(el, "aria-label", label);
+		kinds::chips::append_icon(cx.ui, el, tern_icons::Icon::Volume);
+		cx.on(el, EventKind::Click, move |st, ui, ev| {
+			if click_selected(ui) {
+				return;
+			}
+			let Some(id) = ui
+				.attr(el, "data-read-copy")
+				.and_then(|a| a.text())
+				.map(|a| a.into_owned())
+			else {
+				return;
+			};
+			ev.stop();
+			run_action(st, ui, &id, "surface-read-aloud", ev);
+		});
+		el
+	});
+	if !cx
+		.ui
+		.attr(el, "data-read-copy")
+		.is_some_and(|attr| attr.text().as_deref() == Some(copy.id()))
+	{
+		cx.ui.set_attr(el, "data-read-copy", copy.id().to_owned());
+	}
+	if cx.ui.projected_prefix(owner) != [el] {
+		cx.ui.set_projected_item_prefix(slot, owner, &[el]);
 	}
 }
 

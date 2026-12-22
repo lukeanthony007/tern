@@ -1,0 +1,179 @@
+/* The reading session is one surface: a corner chip grows into its controls.
+   Its material is shared with Carly's actual glass pill in carly.css. */
+@scope (#reading-player) {
+	:scope {
+		position: fixed;
+		z-index: 95;
+		zoom: var(--tn-zoom, 1);
+		border-radius: 24px;
+		overflow: hidden;
+		color: var(--t1);
+		font: 13px/16px var(--sans);
+		-stencil-backdrop-sense: auto;
+		transform-origin: 100% 100%;
+	}
+	:scope[hidden], [hidden] { display: none; }
+	:scope.moored {
+		transition:
+			left 500ms spring(500ms, 0), top 500ms spring(500ms, 0),
+			width 500ms spring(500ms, 0), height 500ms spring(500ms, 0),
+			border-radius 500ms spring(500ms, 0), box-shadow 180ms var(--ease);
+	}
+	:scope.expanded { border-radius: 22px; }
+	:scope.dragging {
+		cursor: grabbing;
+		box-shadow: var(--lift-shadow);
+		transition: width 500ms spring(500ms, 0), height 500ms spring(500ms, 0);
+		.rd-drag { cursor: grabbing; }
+	}
+	.rd-head {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		height: 48px;
+		padding: 0 8px;
+	}
+	.rd-summary {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		flex: 1;
+		min-width: 0;
+		height: 100%;
+		padding: 0 8px;
+		border: 0;
+		background: none;
+		color: inherit;
+		text-align: left;
+		cursor: grab;
+	}
+	.rd-wave {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 3px;
+		width: 24px;
+		height: 24px;
+		flex: none;
+		color: var(--t2);
+		span {
+			width: 2px;
+			height: 8px;
+			border-radius: 999px;
+			background: currentColor;
+		}
+		span:nth-child(2), span:nth-child(4) { height: 15px; }
+		span:nth-child(3) { height: 22px; }
+	}
+	:scope.playing .rd-wave span {
+		animation: rdWave 1000ms ease-in-out infinite alternate;
+		&:nth-child(2) { animation-delay: -360ms; }
+		&:nth-child(3) { animation-delay: -720ms; }
+		&:nth-child(4) { animation-delay: -180ms; }
+		&:nth-child(5) { animation-delay: -540ms; }
+	}
+	:scope.loading .rd-wave { color: var(--t3); }
+	:scope.failed .rd-wave { color: var(--bad-ink); }
+	.rd-summary-text:not([hidden]) {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		min-width: 0;
+	}
+	.rd-title {
+		font-weight: 550;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		text-box: trim-both cap alphabetic;
+	}
+	.rd-status, .rd-compact-status { font-size: 12px; color: var(--t3); }
+	.rd-compact-time, .rd-times {
+		font-variant-numeric: tabular-nums;
+		color: var(--t2);
+		text-box: trim-both cap alphabetic;
+	}
+	.rd-button:not([hidden]) {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		flex: none;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: 0;
+		border-radius: 8px;
+		background: none;
+		color: var(--t2);
+		cursor: default;
+		transition: background-color 180ms var(--ease), transform 350ms spring(350ms, 0);
+		.ico { width: 16px; height: 16px; }
+		&:hover { background: var(--fill-2); color: var(--t1); }
+		&:active { background: var(--fill-3); transform: scale(0.94); transition: none; }
+		&:disabled { color: var(--t4); pointer-events: none; }
+	}
+	.rd-compact-toggle { margin-right: 4px; }
+	.rd-collapse .ico { transform: rotate(180deg); }
+	.rd-details:not([hidden]) {
+		display: flex;
+		flex-direction: column;
+		height: calc(100% - 48px);
+		padding: 8px 16px 16px;
+		overflow-y: auto;
+		scrollbar-width: thin;
+	}
+	.rd-message {
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--t3);
+		max-height: 44px;
+		overflow-y: auto;
+		scrollbar-width: thin;
+		margin-bottom: 8px;
+	}
+	:scope.failed .rd-message { color: var(--bad-ink); }
+	.rd-seek {
+		margin-top: auto;
+		--sld-w: 100%;
+		--sld-h: 28px;
+		.sld { display: flex; width: 100%; }
+		.sld-track { width: 100%; }
+		&.unavailable { opacity: 0.45; pointer-events: none; }
+	}
+	.rd-times {
+		display: flex;
+		justify-content: space-between;
+		font-size: 11px;
+		color: var(--t3);
+		padding: 0 7px;
+	}
+	.rd-controls {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		margin-top: 16px;
+	}
+	.rd-button.rd-speed { width: 40px; font-size: 12px; font-variant-numeric: tabular-nums; }
+	.rd-button.rd-main {
+		width: 44px;
+		height: 44px;
+		border-radius: 50%;
+		background: var(--fill-2);
+		color: var(--t1);
+		.ico { width: 22px; height: 22px; }
+		&:hover { background: var(--fill-3); }
+		&:active { background: var(--fill-4); }
+	}
+	.rd-button.rd-skip {
+		width: 44px;
+		height: 36px;
+		font-variant-numeric: tabular-nums;
+	}
+	.rd-balance { width: 40px; flex: none; }
+}
+
+@keyframes rdWave {
+	from { transform: scaleY(0.4); }
+	to { transform: scaleY(1); }
+}

@@ -56,6 +56,89 @@ fn phone_select_text_closes_on_the_first_outside_touch() {
 	assert!(pane.events().is_empty());
 }
 
+#[cfg(desktop)]
+fn click_reply_action(pane: &mut Pane, action: stencil_ui::NodeId) {
+	let reply = pane.el("reply").unwrap();
+	let over = pane.app.ui.rect(reply).raw().center();
+	pane.move_to(over);
+	pane.pass(620.);
+	let at = pane.app.ui.rect(action).raw().center();
+	pane.move_to(at);
+	pane.press(at, 1);
+	pane.release(at);
+	pane.sync();
+}
+
+#[cfg(desktop)]
+#[test]
+fn read_aloud_footer_reads_only_visible_answer_markdown_and_preserves_copy() {
+	let mut pane = Pane::new();
+	pane.main(&[json!({"id":"reply","k":"col","p":{"role":"omp.assistant"},"c":[
+		{"id":"first","k":"md","p":{"text":"  **Visible answer**"}},
+		{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
+		{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
+		{"id":"tool","k":"tool","p":{"name":"bash","title":"Tool material"},"c":[
+			{"id":"tool-md","k":"md","p":{"text":"Tool output"}}
+		]},
+		{"id":"wrapped","k":"col","c":[
+			{"id":"nested","k":"md","p":{"text":"Not answer markdown"}}
+		]},
+		{"id":"last","k":"md","p":{"text":"```rust\nlet answer = 42;\n```\n"}},
+		{"id":"footer","k":"row","p":{"role":"omp.turn.usage"},"c":[
+			{"id":"copy","k":"icon","p":{"role":"omp.turn.copy","name":"copy","actions":{"click":"copy-answer"}}},
+			{"id":"usage","k":"text","p":{"text":"Usage: 100 tokens"}}
+		]}
+	]})]);
+	assert!(pane.view.take().is_empty(), "mounting does not read");
+	let speaker = all(&pane, "[data-role='omp.turn.read']")[0];
+	assert_eq!(pane.app.ui.parent(speaker), pane.app.ui.parent(pane.el("copy").unwrap()));
+	click_reply_action(&mut pane, speaker);
+	assert_eq!(pane.view.take(), [Output::ReadAloud(
+		"**Visible answer**\n\n```rust\nlet answer = 42;\n```".into()
+	)]);
+	pane.frame(json!([["set", "first", {"text":"Updated answer"}]]));
+	pane.sync();
+	assert!(pane.view.take().is_empty(), "streaming does not read automatically");
+	assert_eq!(all(&pane, "[data-role='omp.turn.read']"), [speaker]);
+	click_reply_action(&mut pane, speaker);
+	assert_eq!(pane.view.take(), [Output::ReadAloud(
+		"Updated answer\n\n```rust\nlet answer = 42;\n```".into()
+	)]);
+	let copy = pane.el("copy").unwrap();
+	click_reply_action(&mut pane, copy);
+	assert_eq!(pane.events(), [json!({"ev":"action","id":"copy","act":"copy-answer","sf":"s1"})]);
+	pane.frame(json!([["del", "copy"]]));
+	pane.sync();
+	assert!(all(&pane, "[data-role='omp.turn.read']").is_empty());
+}
+
+#[cfg(desktop)]
+#[test]
+fn read_aloud_footer_is_desktop_reply_only_and_empty_answers_do_not_read() {
+	for (role, phone, present) in [
+		("omp.user", false, false),
+		("omp.thinking", false, false),
+		("omp.assistant", true, false),
+		("omp.assistant", false, true),
+	] {
+		let mut pane = Pane::new();
+		pane.phone = phone;
+		pane.main(&[json!({"id":"reply","k":"col","p":{"role":role},"c":[
+			{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden"}},
+			{"id":"footer","k":"row","c":[
+				{"id":"copy","k":"icon","p":{"role":"omp.turn.copy","name":"copy","actions":{"click":"copy-answer"}}}
+			]}
+		]})]);
+		let speakers = all(&pane, "[data-role='omp.turn.read']");
+		assert_eq!(!speakers.is_empty(), present, "{role}, phone={phone}");
+		if let Some(&speaker) = speakers.first() {
+			pane.click(speaker);
+			pane.sync();
+			assert!(pane.view.take().is_empty(), "hidden-only reply is silent");
+		}
+	}
+}
+
 #[test]
 fn stylesheets_parse() {
 	<stencil_effects::Effects as stencil_ui::Plugin>::register();

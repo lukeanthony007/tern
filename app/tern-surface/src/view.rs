@@ -815,6 +815,9 @@ pub enum Output {
 	/// a touch control standing in for keys the program reads (the phone's
 	/// rewind steppers and branch pills).
 	Press(Vec<stencil_term::Key>),
+	/// Read the visible markdown of an assistant reply after an explicit click.
+	#[cfg(desktop)]
+	ReadAloud(String),
 	/// Put `text` on the clipboard (the `copy` action).
 	Copy {
 		/// What to copy.

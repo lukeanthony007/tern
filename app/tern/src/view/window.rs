@@ -1821,6 +1821,8 @@ impl Doc for Tern {
 		#[cfg(native)]
 		crate::plugins::cx::cap::visibility(self);
 		super::widgets::tick(self);
+		#[cfg(desktop)]
+		super::reading::tick(self);
 		let stage = stage::tick(self);
 		let plane = super::workplane::tick(self);
 		let pip = super::pip::tick(self);

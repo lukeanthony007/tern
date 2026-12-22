@@ -168,6 +168,8 @@ pub mod quick;
 pub mod quicklook;
 mod reactive;
 pub mod read;
+#[cfg(desktop)]
+mod reading;
 #[cfg(native)]
 pub mod received;
 pub(crate) mod reconnect;
@@ -202,12 +204,12 @@ pub mod softkeys;
 pub mod sqlite;
 pub mod stage;
 pub mod standing;
+mod style_tokens;
 pub mod summon;
 pub mod surface;
 pub mod surface_commit;
 pub mod surface_media;
 pub mod surface_read;
-mod style_tokens;
 mod surfaces;
 pub mod tabbar;
 pub mod tabcard;
@@ -627,6 +629,9 @@ pub struct Tern {
 	pub git:                  git::Git,
 	/// Carly, the assistant: her pill, last answer and agent.
 	pub carly:                carly::Carly,
+	/// The reply being read aloud, independent of transcript scrolling.
+	#[cfg(desktop)]
+	reading:                  reading::Reading,
 	/// The window half of this machine's plugins ([`crate::plugins`]).
 	pub plugins:              crate::plugins::Window,
 	/// The remote hosts' plugin style sheets ([`plugins::sync_css`]).
@@ -950,6 +955,8 @@ impl Tern {
 			scan: scan::Sheet::default(),
 			git,
 			carly: carly::Carly::default(),
+			#[cfg(desktop)]
+			reading: reading::Reading::default(),
 			#[cfg(native)]
 			plugins: crate::plugins::Window::default(),
 			#[cfg(wasm)]
@@ -1002,6 +1009,8 @@ impl Tern {
 		files::band::mount(&mut app);
 		prefs::mount(&mut app);
 		carly::mount(&mut app);
+		#[cfg(desktop)]
+		reading::mount(&mut app);
 		link::mount(&mut app);
 
 		// Compose the existing presentation hosts once. A view subscribes to
@@ -1201,7 +1210,12 @@ impl Tern {
 			.settings
 			.reduce_motion
 			.applies(self.system_motion);
-		let instant = self.session.settings.style_tokens.as_ref().is_some_and(|t| t.duration == Some(0));
+		let instant = self
+			.session
+			.settings
+			.style_tokens
+			.as_ref()
+			.is_some_and(|t| t.duration == Some(0));
 		self.ui.set_reduced_motion(reduce || instant);
 		self.apply_text_snap();
 		self.apply_theme(true);

@@ -334,6 +334,8 @@ pub(super) fn sync_node(cx: &mut Cx<'_>, id: &str) -> Option<NodeId> {
 			// The kind's leading decorations go before whichever child came
 			// first.
 			lead(cx.ui, slot, &m.lead);
+			#[cfg(desktop)]
+			acts::read_footer(cx, node, slot);
 			if matches!(kind, Kind::Col | Kind::Row) {
 				let void = shows_nothing(cx.ui, cx.st, node, m.el, &m.kids);
 				cx.ui.toggle_class(m.el, "sf-void", void);

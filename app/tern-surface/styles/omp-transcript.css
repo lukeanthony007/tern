@@ -744,7 +744,8 @@
 	.sf-row:is([data-role='omp.turn.usage'], [data-role='omp.user.tools']) {
 		gap: 6px;
 	}
-	/* a message's two buttons side by side: their hit boxes just meet */
+	/* Two actions side by side: their hit boxes just meet. */
+	.sf-row[data-role='omp.turn.usage']:has(> [data-role='omp.turn.read']),
 	.sf-row[data-role='omp.user.tools'] {
 		gap: 10px;
 	}
@@ -771,7 +772,7 @@
 	   spilling past the line without growing it. The plate under the pointer is a 22px one
 	   inside that box, so a message's two never join while the pointer crosses from one to
 	   the other; a press darkens it and dips the button; the keyboard's focus rings it */
-	.sf-icon:is([data-role='omp.turn.copy'], [data-role='omp.user.tool']) {
+	.sf-icon:is([data-role='omp.turn.copy'], [data-role='omp.turn.read'], [data-role='omp.user.tool']) {
 		box-sizing: border-box;
 		width: 24px;
 		height: 24px;

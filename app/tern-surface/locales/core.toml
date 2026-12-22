@@ -1,3 +1,6 @@
+[reading.read_aloud]
+en = "Read aloud"
+
 [agents.all_agents]
 en = "All {count, plural, other {{count} agents}}…"
 ar = "{count, plural, zero {لا وكلاء ({count})} one {الوكيل الوحيد ({count})} two {كلا الوكيلين ({count})} few {جميع الوكلاء ({count} وكلاء)} many {جميع الوكلاء ({count} وكيلًا)} other {جميع الوكلاء ({count} وكيل)}}…"
