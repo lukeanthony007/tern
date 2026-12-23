@@ -166,6 +166,241 @@ fn dense_chat_rail_paints_bounded_even_slots_despite_uneven_turn_heights() {
 	assert!(!doc.has_class(grid.track.bar, "marked"));
 }
 
+#[test]
+fn chat_rail_tracks_only_anchored_prompts_in_each_pane_and_preserves_phone_scrollbars() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	doc.set_viewport(800.0, 600.0, 1.0);
+	let body = doc.body();
+	let mut first = Grid::mount(&mut doc, body);
+	let mut second = Grid::mount(&mut doc, body);
+	let a = SurfaceId::new(1).unwrap();
+	let b = SurfaceId::new(2).unwrap();
+	let stale = SurfaceId::new(3).unwrap();
+	let mark = |label: &str| Mark { top: 0.0, reply: None, label: Rc::from(label) };
+	for grid in [&mut first, &mut second] {
+		doc.set_style(grid.root(), "width:400px;height:600px");
+		grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 1200.0 }], &[]);
+		grid.view.view_h = 600.0;
+	}
+	first.block(&mut doc, stale);
+	first.set_marks(stale, vec![mark("detached")]);
+	first.block(&mut doc, a);
+	first.set_marks(a, vec![mark("first pane")]);
+	first.surfaces.anchors.push((0, a));
+	second.block(&mut doc, b);
+	second.set_marks(b, vec![mark("second pane")]);
+	second.surfaces.anchors.push((0, b));
+	let screen = stencil_term::Screen::new(80, 24);
+	doc.update(0.0);
+	first.sync_bar(&mut doc, &screen, None);
+	second.sync_bar(&mut doc, &screen, None);
+	assert_eq!(first.track.tick_at.len(), 1);
+	assert_eq!(&*first.track.tick_at[0].label, "first pane");
+	assert_eq!(second.track.tick_at.len(), 1);
+	assert_eq!(&*second.track.tick_at[0].label, "second pane");
+	first.surfaces.anchors.clear();
+	first.sync_bar(&mut doc, &screen, None);
+	assert!(!first.track.compact, "a detached chat must not replace a terminal's scrollbar");
+	assert!(first.track.tick_at.is_empty());
+	assert!(second.track.compact, "the other pane keeps its own turns");
+	doc.add_class(body, "tn-phone");
+	second.sync_bar(&mut doc, &screen, None);
+	assert!(!second.track.compact, "phones retain the content-proportional rail");
+	assert_eq!(&*second.track.tick_at[0].label, "second pane");
+}
+
+#[test]
+fn chat_rail_active_turn_follows_folded_offsets_glide_and_live_end() {
+	<stencil_effects::Effects as stencil_ui::Plugin>::register();
+	<stencil_kit::Kit as stencil_ui::Plugin>::register();
+	let mut doc = Document::new();
+	doc.add_compiled(&SHEET);
+	let body = doc.body();
+	let mut grid = Grid::mount(&mut doc, body);
+	let key = SurfaceId::new(1).unwrap();
+	grid.block(&mut doc, key);
+	grid.set_marks(
+		key,
+		[0.0, 100.0, 120.0, 140.0, 1150.0]
+			.into_iter()
+			.map(|top| Mark { top, reply: None, label: Rc::from("prompt") })
+			.collect(),
+	);
+	grid.surfaces.anchors.push((0, key));
+	grid.view.layout = Layout::new(20.0, 0, 24, &[Span { row: 0, rows: 1, h: 1200.0 }], &[]);
+	grid.view.view_h = 600.0;
+	grid.track.compact = true;
+	grid.view.scroll = 100.0 - MARK_LEAD;
+	assert_eq!(grid.sync_ticks(&mut doc, 200.0, 1660.0), Some(1));
+	// Measured folded heights change while the marks remain in order.
+	// The cached branch must read current offsets, not the old tick positions.
+	let block = grid
+		.surfaces
+		.blocks
+		.iter_mut()
+		.find(|b| b.key == key)
+		.unwrap();
+	block.marks[2].top = 160.0;
+	block.marks[3].top = 180.0;
+	grid.view.scroll = 120.0 - MARK_LEAD;
+	assert_eq!(grid.sync_ticks(&mut doc, 200.0, 1660.0), Some(1));
+	grid.view.scroll = 160.0 - MARK_LEAD;
+	assert_eq!(grid.sync_ticks(&mut doc, 200.0, 1660.0), Some(2));
+	grid.scrolling.glide =
+		Some(Glide { from: grid.view.scroll, key, index: 1, reply: false, start: 0.0 });
+	assert_eq!(grid.sync_ticks(&mut doc, 200.0, 1660.0), Some(1));
+	grid.scrolling.glide = None;
+	grid.view.scroll = grid.tail();
+	assert_eq!(grid.sync_ticks(&mut doc, 200.0, 1660.0), Some(4));
+}
+
+#[test]
+fn dense_chat_rail_wheel_preview_click_and_drag_reach_subpixel_turns() {
+	let mut r = Reader::new();
+	r.style(|_| 1000.0);
+	r.mount();
+	r.settle();
+	let handle = r.handle;
+	let key = r.key;
+	handle
+		.with(&mut r.ui, |grid, ui, term| {
+			grid.set_marks(
+				key,
+				(0..10_000)
+					.map(|i| Mark {
+						top:   i as f32,
+						reply: None,
+						label: Rc::from(format!("prompt {i}")),
+					})
+					.collect(),
+			);
+			grid.draw(ui, term.unwrap());
+		})
+		.expect("mounted");
+	r.settle();
+	let root = handle.root();
+	let bar = r.grid().track.bar;
+	let track = overview::track_rect(&r.ui, bar);
+	let mut hover = Event::new(EventKind::PointerMove, bar);
+	for (y, delta, expected) in [(track.y, -1.0, 0), (track.y + track.h, 1.0, 9_999)] {
+		hover.y = y;
+		rail::pointer_move(&mut r.ui, root, &hover);
+		let mut wheel = Event::new(EventKind::Wheel, bar);
+		wheel.y = y;
+		wheel.delta = [0.0, delta].into();
+		rail::wheel(&mut r.ui, root, &mut wheel);
+		assert_eq!(r.grid().track.hovered, Some(expected), "precise stepping clamps at both ends");
+	}
+	hover.y = track.y + track.h / 2.0;
+	let before = r.grid().view.scroll;
+	assert!(rail::pointer_move(&mut r.ui, root, &hover));
+	let original = r.grid().track.hovered.unwrap();
+	assert_eq!(r.grid().view.scroll, before, "hover never scrolls the transcript");
+	assert_eq!(r.ui.text_content(r.grid().track.grip.title), format!("prompt {original}"));
+	let next_pixel = rail::turn_at(10_000, track.h / 2.0 + 1.0, track.h).unwrap();
+	assert!(next_pixel > original + 1, "absolute pixel scrubbing skips nearby turns");
+	let mut wheel = Event::new(EventKind::Wheel, bar);
+	wheel.y = hover.y;
+	wheel.delta = [0.0, 1.0].into();
+	rail::wheel(&mut r.ui, root, &mut wheel);
+	assert_eq!(r.grid().track.hovered, Some(original + 1));
+	assert_eq!(r.grid().view.scroll, before, "wheel previews without taking focus or scrolling");
+	assert_eq!(r.ui.text_content(r.grid().track.grip.title), format!("prompt {}", original + 1),);
+	assert!(rail::pointer_move(&mut r.ui, root, &hover));
+	assert_eq!(
+		r.grid().track.hovered,
+		Some(original + 1),
+		"stationary motion on press keeps the wheel selection"
+	);
+	let expected = r.grid().mark_scroll(key, original + 1, false).unwrap();
+	let mut press = Event::new(EventKind::PointerDown, bar);
+	press.button = stencil_ui::PointerButton::Primary;
+	press.y = hover.y;
+	assert!(rail::pointer_down(&mut r.ui, root, &press));
+	assert_eq!(
+		r.grid().track.pointer,
+		Some(original + 1),
+		"click keeps the wheel's precise preview"
+	);
+	assert_eq!(r.grid().view.scroll, expected);
+	// A nearby click starts a glide; dragging must cancel that glide rather
+	// than let its next frame pull the view back to the pressed prompt.
+	rail::pointer_up(&mut r.ui, root, &press);
+	let near = original + 5;
+	hover.y = track.y + (near as f32 + 0.5) / 10_000.0 * track.h;
+	rail::pointer_move(&mut r.ui, root, &hover);
+	press.y = hover.y;
+	rail::pointer_down(&mut r.ui, root, &press);
+	assert!(r.grid().scrolling.glide.is_some());
+	let dragged = original + 8;
+	hover.y = track.y + (dragged as f32 + 0.5) / 10_000.0 * track.h;
+	rail::pointer_move(&mut r.ui, root, &hover);
+	assert_eq!(r.grid().track.pointer, Some(dragged));
+	assert!(r.grid().scrolling.glide.is_none());
+	assert_eq!(r.grid().view.scroll, r.grid().mark_scroll(key, dragged, false).unwrap());
+	rail::pointer_up(&mut r.ui, root, &press);
+	assert!(!r.ui.has_class(bar, "drag"));
+	assert!(!r.ui.has_class(bar, "preview"));
+	// History replacement cannot leave a held index pointing past the
+	// remaining turns, or keep a stale preview hanging over the pane.
+	rail::pointer_move(&mut r.ui, root, &hover);
+	rail::pointer_down(&mut r.ui, root, &press);
+	handle
+		.with(&mut r.ui, |grid, ui, term| {
+			grid.set_marks(key, vec![Mark { top: 0.0, reply: None, label: Rc::from("remaining") }]);
+			grid.draw(ui, term.unwrap());
+		})
+		.expect("mounted");
+	assert!(r.grid().track.pointer.is_none());
+	assert!(r.grid().track.hovered.is_none());
+	assert!(!r.ui.has_class(bar, "drag"));
+	assert!(!r.ui.has_class(bar, "preview"));
+}
+
+#[test]
+fn desktop_chat_rail_touch_keeps_the_hold_and_taps_the_full_prompt_range() {
+	let mut r = Reader::new();
+	let handle = r.handle;
+	let key = r.key;
+	handle
+		.with(&mut r.ui, |grid, ui, term| {
+			grid.set_marks(
+				key,
+				(0..2000)
+					.map(|i| Mark { top: i as f32, reply: None, label: Rc::from("prompt") })
+					.collect(),
+			);
+			grid.draw(ui, term.unwrap());
+		})
+		.expect("mounted");
+	r.settle();
+	let root = handle.root();
+	let bar = r.grid().track.bar;
+	let track = overview::track_rect(&r.ui, bar);
+	let mut touch = Event::new(EventKind::PointerDown, bar);
+	touch.button = stencil_ui::PointerButton::Primary;
+	touch.pointer.kind = stencil_ui::PointerType::Touch;
+	touch.y = track.y + 0.8 * track.h;
+	let expected = rail::turn_at(2000, touch.y - track.y, track.h).unwrap();
+	let before = r.grid().view.scroll;
+	assert!(!rail::pointer_down(&mut r.ui, root, &touch));
+	assert!(rail::down(&mut r.ui, root, &touch));
+	assert!(r.grid().track.finger.is_some());
+	assert!(r.grid().track.pointer.is_none());
+	assert_eq!(r.grid().view.scroll, before, "touch-down waits rather than jumping");
+	assert!(!rail::pointer_move(&mut r.ui, root, &touch));
+	assert!(rail::up(&mut r.ui, root, &touch));
+	assert_eq!(
+		r.grid().scrolling.glide.map(|glide| glide.index),
+		Some(expected),
+		"a tap selects the full prompt range, not the painted dash's index",
+	);
+	assert!(r.grid().track.finger.is_none());
+}
+
 /// A program served nowhere: the test hands the terminal its output.
 struct Silent;
 

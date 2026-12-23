@@ -1320,6 +1320,11 @@ struct Track {
 	dirty:      bool,
 	/// The turn held by a desktop pointer scrubbing the rail.
 	pointer:    Option<usize>,
+	/// The desktop preview, also stepped precisely with the wheel.
+	hovered:    Option<usize>,
+	/// Preserve precise wheel selection through stationary pointer moves on
+	/// press.
+	wheel_y:    Option<f32>,
 	/// The ticks on the track, one per mark shown, in content order: the
 	/// rail's marks, in its order ([`Hit::Mark`]).
 	tick_at:    Vec<Tick>,
@@ -1770,6 +1775,7 @@ impl Grid {
 		doc.on_event(bar, EventKind::PointerDown, move |doc, ev| bar_down(doc, root, ev));
 		doc.on_event(bar, EventKind::PointerMove, move |doc, ev| bar_move(doc, root, ev));
 		doc.on_event(bar, EventKind::PointerUp, move |doc, ev| bar_up(doc, root, ev));
+		doc.on_event(bar, EventKind::Wheel, move |doc, ev| rail::wheel(doc, root, ev));
 		// The host's text system selecting in the text the app reports for
 		// the field ([`TermPolicy::select_text`]).
 		doc.on_event(input, EventKind::BeforeInput, move |doc, ev| {

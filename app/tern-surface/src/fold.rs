@@ -627,12 +627,14 @@ impl Projection {
 			0
 		};
 		let mut thought = false;
+		let mut folded = false;
 		for (i, step) in steps.iter().enumerate() {
 			let now = (working && i + 1 == steps.len())
 				|| step.live
 				|| matches!(&step.act, Act::Call(c) if matches!(c.status.as_str(), "running" | "pending"));
 			let failed = step.failed();
 			let n = units(step);
+			let is_thought = matches!(step.act, Act::Thoughts);
 			let held = if all || now || failed {
 				0
 			} else if working {
@@ -644,17 +646,20 @@ impl Projection {
 			};
 			let show = if now {
 				Show::Now
-			} else if held == n {
+			} else if held == n || (folded && !is_thought && !failed) {
 				Show::Gone
 			} else if opened.contains(&step.ids[0]) {
 				Show::Open
-			} else if inline && matches!(step.act, Act::Thoughts) {
+			} else if inline && is_thought {
 				Show::Inline
 			} else {
 				Show::Line
 			};
-			if matches!(step.act, Act::Thoughts) {
+			if is_thought {
 				thought = true;
+				// Only a visible, closed disclosure owns hidden actions. A thought
+				// above the live tail must not hide the tail itself.
+				folded = show == Show::Line;
 			}
 			self.held += held;
 			self.items.push(ProjectedItem {
@@ -665,11 +670,7 @@ impl Projection {
 				more: false,
 				batch: None,
 				batch_head: false,
-				depth: if thought && !matches!(step.act, Act::Thoughts) {
-					2
-				} else {
-					1
-				},
+				depth: if thought && !is_thought { 2 } else { 1 },
 			});
 		}
 		if !all {
@@ -691,7 +692,7 @@ impl Projection {
 			{
 				end += 1;
 			}
-			if end - start > 1 && self.items[start].show != Show::Now {
+			if end - start > 1 && self.items[start].show.line() {
 				let open = batches.contains(&steps[start].ids[0]);
 				for item in &mut self.items[start..end] {
 					item.batch = Some(start);
@@ -2450,8 +2451,19 @@ pub fn open(ui: &mut UiDocument, st: &mut State, chain: &[&str]) -> bool {
 	if show.blocks() && held == 0 && !head.steps[i].hides(j, &head.opened) {
 		return false;
 	}
-	if held > 0 {
+	if held > 0 || show == Show::Gone {
 		head.show_all(true);
+		// Reveal ancestors before projecting: closed thoughts have no batch rows.
+		if !head.inline
+			&& !matches!(head.steps[i].act, Act::Thoughts)
+			&& let Some(owner) = head.steps[..i]
+				.iter()
+				.rev()
+				.find(|s| matches!(s.act, Act::Thoughts))
+			&& head.opened.insert(owner.ids[0].clone())
+		{
+			head.pending.insert(owner.ids[0].clone());
+		}
 		head.project(!head.shots.is_empty());
 	}
 	if let Some(batch) = head.projection.items[i].batch {

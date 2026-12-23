@@ -25,10 +25,10 @@ versions (`src/changelog.rs`).
 - **Graph flight**: hold the right mouse button while flying with WASD to turn past screen edges. Release it to free the pointer or press Escape to stop.
 - **Linux shortcuts**: Style desktops group under their own launcher. Reopening a desktop returns to its window instead of opening a blank terminal.
 - **Read aloud**: click the speaker under a chat reply to hear it locally. The player opens at the top right of that pane. Drag it to dock against the nearest edge or expand it to skip, seek or change speed. Playing another pane pauses the first.
-- **Chat history**: navigate prompts from the right edge of each chat and expand related tool calls inside a work group. Style desktops keep older turns visible across OMP context compaction.
+- **Chat history**: fold a thought with its completed tools and reopen it without losing expanded results. Running and failed calls stay visible. Hover over the prompt rail and scroll to preview one turn at a time, then click to jump. Style desktops keep earlier turns visible across OMP context compaction.
 - **Desktop frame**: matching compact sidebar menus, a compose icon for new agents, smooth resizing, and the same glass opacity as the standard Tiles layout.
-- **Interface zoom**: Ctrl+scroll over the desktop title bar or either sidebar to resize the interface independently. On PC hold Ctrl+Alt+Shift and press =, - or 0 to enlarge, shrink or reset it.
-- **Block zoom**: in a desktop frame, Ctrl+scroll over a block or use the font size shortcuts to resize its contents without scaling the window. Each block remembers its size when you reopen the session.
+- **Interface zoom**: on PC, Ctrl+plus or Ctrl+minus resizes only the frame, not block contents. Ctrl+= works too; Ctrl+Alt+Shift+0 resets it.
+- **Block zoom**: Ctrl+scroll or Ctrl+Shift+scroll resizes the selected block, even over a sidebar. On PC, Ctrl+Alt+Shift+plus/minus also works. Each block remembers its size.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
 - **Style preferences**: share an accent, corner radius, shadow depth and motion across your workspace, including its native surfaces. Accent text adjusts for contrast whenever the theme changes.
 - **Session films**: turn a local `tern record` session into a video with `tern film DIR`, or direct a Lua film with camera moves, lifted controls and music. Preview and export from the DevTools Recorder, or render stills and contact sheets from the command line. Recordings can include private terminal output and typed text; review the result before sharing it

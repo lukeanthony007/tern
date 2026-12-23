@@ -110,11 +110,12 @@ fn thoughts_own_following_actions_without_swallowing_the_next_thought_or_reply()
 		tool("b", "read", "done"),
 		thought("second", "**Checking symbols**"),
 		tool("c", "read", "done"),
+		tool("failed", "bash", "error"),
 		message("answer", "All checked."),
 	]);
 	pane.click(nodes(&pane, ".sf-work-head")[0]);
 	settle(&mut pane);
-	assert_eq!(labels(&pane), ["Thought", "Read 2 files", "Thought", "Inspect c"]);
+	assert_eq!(labels(&pane), ["Thought", "Thought", "Inspect failed"]);
 	let thoughts: Vec<_> = nodes(&pane, ".sf-work-line.thought");
 	pane.click(thoughts[0]);
 	settle(&mut pane);
@@ -127,6 +128,34 @@ fn thoughts_own_following_actions_without_swallowing_the_next_thought_or_reply()
 	pane.click(batch);
 	settle(&mut pane);
 	assert!(pane.app.ui.rect_now(row(&pane, "Inspect a")).raw().x > batch_x);
+	pane.click(row(&pane, "Inspect a"));
+	settle(&mut pane);
+	pane.click(thoughts[1]);
+	settle(&mut pane);
+	pane.click(thoughts[0]);
+	settle(&mut pane);
+	assert_eq!(labels(&pane), ["Thought", "Thought", "Inspect c", "Inspect failed"]);
+	assert!(pane.el("a.output").is_none_or(|el| !pane.shown(el)));
+	pane.click(thoughts[0]);
+	settle(&mut pane);
+	assert!(
+		pane.shown(
+			pane
+				.el("a.output")
+				.expect("tool choice survives parent fold")
+		)
+	);
+	pane.click(thoughts[0]);
+	settle(&mut pane);
+	pane.frame(json!([["reveal", "b", "start"]]));
+	settle(&mut pane);
+	assert!(
+		pane.shown(
+			pane
+				.el("b.output")
+				.expect("reveal opens the owning thought")
+		)
+	);
 	assert!(
 		pane.shown(
 			pane

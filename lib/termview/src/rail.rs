@@ -9,8 +9,10 @@
 //! Before the hold the finger is a plain one: a drag pans the transcript
 //! as one anywhere on the grid does, and a tap on a tick glides to its
 //! mark as a press does, on the lift instead of the touch-down
-//! ([`stencil_kit::rail::tap`]). Pointers that don't touch the screen keep
-//! the rail's press, thumb drag and paging.
+//! ([`stencil_kit::rail::tap`]). Desktop chats use bounded, evenly spaced
+//! dashes: hovering previews a prompt, a press or drag selects it, and the
+//! wheel steps the preview precisely between turns sharing a device pixel.
+//! Other grids keep the rail's press, thumb drag and paging.
 
 use stencil_kit::rail::{self as overview, Hit};
 use stencil_math::Vec2;
@@ -80,7 +82,7 @@ pub(super) fn turn_at(turns: usize, y: f32, height: f32) -> Option<usize> {
 /// A desktop press grabs the prompt rail immediately, without waiting for
 /// the touch hold. Capturing the rail keeps a drag working outside its edge.
 pub(super) fn pointer_down(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
-	if ev.button != stencil_ui::PointerButton::Primary {
+	if doc.direct(ev.pointer) || ev.button != stencil_ui::PointerButton::Primary {
 		return false;
 	}
 	let mut handled = false;
@@ -88,12 +90,13 @@ pub(super) fn pointer_down(doc: &mut Document, root: NodeId, ev: &Event) -> bool
 		if !grid.track.compact || grid.track.tick_at.is_empty() {
 			return;
 		}
+		let Some(term) = term else {
+			return;
+		};
 		handled = true;
 		ui.set_pointer_capture(grid.track.bar);
 		ui.add_class(grid.track.bar, "drag");
-		if let Some(term) = term
-			&& let Some((n, key, index)) = preview(ui, grid, ev.y)
-		{
+		if let Some((n, key, index)) = preview(ui, grid, ev.y) {
 			grid.track.pointer = Some(n);
 			grid.glide_to(ui, term, key, index, false);
 		}
@@ -104,6 +107,9 @@ pub(super) fn pointer_down(doc: &mut Document, root: NodeId, ev: &Event) -> bool
 /// Hover previews a prompt; a held pointer scrubs only when its turn
 /// changes, jumping directly rather than rendering intermediate turns.
 pub(super) fn pointer_move(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
+	if doc.direct(ev.pointer) {
+		return false;
+	}
 	let mut handled = false;
 	lend(doc, root, |grid, ui, term| {
 		if !grid.track.compact {
@@ -118,6 +124,8 @@ pub(super) fn pointer_move(doc: &mut Document, root: NodeId, ev: &Event) -> bool
 			&& let Some(term) = term
 		{
 			grid.track.pointer = Some(n);
+			grid.scrolling.glide = None;
+			grid.scrolling.motion.clear();
 			if let Some(to) = grid.mark_scroll(key, index, false) {
 				grid.scroll_to(ui, term, to);
 			}
@@ -126,11 +134,15 @@ pub(super) fn pointer_move(doc: &mut Document, root: NodeId, ev: &Event) -> bool
 	handled
 }
 
-pub(super) fn pointer_up(doc: &mut Document, root: NodeId, _ev: &Event) -> bool {
+pub(super) fn pointer_up(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
+	if doc.direct(ev.pointer) {
+		return false;
+	}
 	let mut handled = false;
 	lend(doc, root, |grid, ui, _| {
 		handled = grid.track.pointer.take().is_some();
 		if handled {
+			ui.release_pointer_capture();
 			ui.remove_class(grid.track.bar, "drag");
 			leave(ui, grid);
 		}
@@ -142,12 +154,29 @@ pub(super) fn pointer_up(doc: &mut Document, root: NodeId, _ev: &Event) -> bool 
 /// finger's readout on phones. It never mounts transcript content.
 fn preview(
 	ui: &mut Document,
-	grid: &Grid,
+	grid: &mut Grid,
 	y: f32,
 ) -> Option<(usize, stencil_term::SurfaceId, usize)> {
 	let track = overview::track_rect(ui, grid.track.bar);
+	if grid.track.wheel_y == Some(y)
+		&& let Some(n) = grid.track.hovered
+	{
+		let tick = grid.track.tick_at.get(n)?;
+		return Some((n, tick.key, tick.index));
+	}
+	grid.track.wheel_y = None;
 	let n = turn_at(grid.track.tick_at.len(), y - track.y, track.h)?;
-	let tick = &grid.track.tick_at[n];
+	preview_turn(ui, grid, n)
+}
+
+fn preview_turn(
+	ui: &mut Document,
+	grid: &mut Grid,
+	n: usize,
+) -> Option<(usize, stencil_term::SurfaceId, usize)> {
+	let tick = grid.track.tick_at.get(n)?;
+	let track = overview::track_rect(ui, grid.track.bar);
+	grid.track.hovered = Some(n);
 	let top = ui.rect(grid.track.bar).raw().y;
 	let slot = n * slots(grid.track.tick_at.len(), grid.view.view_h) / grid.track.tick_at.len();
 	let at =
@@ -164,10 +193,52 @@ fn preview(
 	Some((n, tick.key, tick.index))
 }
 
-pub(super) fn leave(ui: &mut Document, grid: &Grid) {
+pub(super) fn leave(ui: &mut Document, grid: &mut Grid) {
 	if grid.track.pointer.is_none() {
+		grid.track.hovered = None;
+		grid.track.wheel_y = None;
 		ui.remove_class(grid.track.bar, "preview");
 	}
+}
+
+/// A wheel over the desktop rail steps the preview one prompt at a time.
+/// Unlike absolute scrubbing, this reaches adjacent turns even when hundreds
+/// share a device pixel. A click selects the preview without moving focus.
+pub(super) fn wheel(doc: &mut Document, root: NodeId, ev: &mut Event) {
+	if ev.delta[1] == 0.0 || ev.delta[0].abs() > ev.delta[1].abs() {
+		return;
+	}
+	lend(doc, root, |grid, ui, term| {
+		if !grid.track.compact || grid.track.tick_at.is_empty() {
+			return;
+		}
+		ev.prevent();
+		ev.stop();
+		let n = match grid.track.hovered {
+			Some(n) => n,
+			None => match preview(ui, grid, ev.y) {
+				Some((n, ..)) => n,
+				None => return,
+			},
+		};
+		let n = if ev.delta[1] > 0.0 {
+			n.saturating_add(1).min(grid.track.tick_at.len() - 1)
+		} else {
+			n.saturating_sub(1)
+		};
+		grid.track.wheel_y = Some(ev.y);
+		if let Some((n, key, index)) = preview_turn(ui, grid, n)
+			&& grid.track.pointer.is_some()
+			&& let Some(term) = term
+		{
+			grid.track.pointer = Some(n);
+			grid.scrolling.glide = None;
+			grid.scrolling.motion.clear();
+			if let Some(to) = grid.mark_scroll(key, index, false) {
+				grid.scroll_to(ui, term, to);
+			}
+		}
+	});
 }
 
 /// A press on the track: a finger on a chat's rail starts waiting for the
@@ -285,10 +356,19 @@ pub fn up(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
 			doc.remove_class(grid.track.bar, "scrub");
 		} else if !finger.panned
 			&& let Some(term) = term
-			&& let Some(Hit::Mark(i)) = overview::tap(doc, grid.track.bar, ev.y)
-			&& let Some(&Tick { key, index, .. }) = grid.track.tick_at.get(i)
 		{
-			grid.glide_to(doc, term, key, index, false);
+			let turn = if grid.track.compact {
+				let track = overview::track_rect(doc, grid.track.bar);
+				turn_at(grid.track.tick_at.len(), ev.y - track.y, track.h)
+			} else {
+				match overview::tap(doc, grid.track.bar, ev.y) {
+					Some(Hit::Mark(i)) => Some(i),
+					_ => None,
+				}
+			};
+			if let Some(&Tick { key, index, .. }) = turn.and_then(|i| grid.track.tick_at.get(i)) {
+				grid.glide_to(doc, term, key, index, false);
+			}
 		}
 		grid.show_bar(doc);
 	});
@@ -297,7 +377,11 @@ pub fn up(doc: &mut Document, root: NodeId, ev: &Event) -> bool {
 
 /// The system took the finger away: the rail lets go where it is.
 pub fn cancel(ui: &mut Document, grid: &mut Grid) {
-	grid.track.pointer = None;
+	if grid.track.pointer.take().is_some() {
+		ui.release_pointer_capture();
+	}
+	grid.track.hovered = None;
+	grid.track.wheel_y = None;
 	ui.remove_class(grid.track.bar, "preview");
 	ui.remove_class(grid.track.bar, "drag");
 	let Some(finger) = grid.track.finger.take() else {
@@ -319,13 +403,17 @@ fn seek(ui: &mut Document, grid: &mut Grid, term: &mut Terminal, y: f32) -> bool
 	let y = (y - track.y).clamp(0.0, track.h.max(0.0));
 	ui.style(grid.track.grip.el)
 		.set(P::Transform, Transform::translate_y(track.y - top + y));
-	let nearest = grid
-		.track
-		.tick_at
-		.iter()
-		.enumerate()
-		.min_by(|(_, a), (_, b)| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
-		.map(|(i, _)| i);
+	let nearest = if grid.track.compact {
+		turn_at(grid.track.tick_at.len(), y, track.h)
+	} else {
+		grid
+			.track
+			.tick_at
+			.iter()
+			.enumerate()
+			.min_by(|(_, a), (_, b)| (a.y - y).abs().total_cmp(&(b.y - y).abs()))
+			.map(|(i, _)| i)
+	};
 	let Some(finger) = &mut grid.track.finger else {
 		return false;
 	};

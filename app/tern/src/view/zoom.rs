@@ -38,8 +38,8 @@
 //! Over a browser block's page they scale its page zoom instead, in
 //! [`PAGE_STEPS`] within [`PAGE_RANGE`], kept with the block's page.
 //! Phaseless steps (Ctrl+wheel) are left to the page outside a composed
-//! desktop. On a desktop the block under the pointer owns the gesture, and the
-//! font commands address the focused block. Window chrome keeps its own scale.
+//! desktop. On a desktop Ctrl+wheel and Ctrl+Shift+wheel zoom the selected
+//! block, even over a sidebar. Only interface size commands resize the frame.
 
 use std::convert::Infallible;
 
@@ -159,47 +159,62 @@ fn step_block(app: &mut Tern, id: u64, by: Option<i16>) -> bool {
 	set_block(app, id, next)
 }
 
-/// Keep pointer zoom local even when the pointer is over an unfocused split.
+/// A real two-finger pinch stays with the block where it began.
 pub(super) fn mount_block(doc: &mut Document, body: NodeId, id: u64) {
-	doc.on_capture_event(body, EventKind::Wheel, move |doc, ev| {
-		if !ev.mods.primary || ev.delta.y == 0.0 || !doc.has_class(doc.root(), "tn-desktop") {
-			return;
-		}
-		ev.stop();
-		ev.prevent();
-		let dy = ev.delta.y;
-		let precise = ev.precise;
-		super::defer_tracked(doc, move |app| {
-			let changed = if precise && dy.abs() < 50.0 {
-				scale_block(app, id, (-dy / 100.0).exp())
-			} else {
-				step_block(app, id, Some(if dy < 0.0 { 1 } else { -1 }))
-			};
-			if changed {
-				app.render();
-			}
-		});
-	});
 	doc.on_event(body, EventKind::Magnify, move |doc, ev| {
-		if ev.is_prevented() || !doc.has_class(doc.root(), "tn-desktop") {
+		if ev.is_prevented()
+			|| ev.phase == ScrollPhase::None
+			|| !doc.has_class(doc.root(), "tn-desktop")
+		{
 			return;
 		}
 		ev.stop();
 		ev.prevent();
 		let scale = ev.scale;
-		let wheel = ev.phase == ScrollPhase::None;
 		super::defer_tracked(doc, move |app| {
-			// Linux and Windows translate Ctrl+wheel to a phaseless pinch.
-			// A notch must be one step, not a trackpad-sized jump.
-			let changed = if wheel {
-				scale != 1.0 && step_block(app, id, Some(if scale > 1.0 { 1 } else { -1 }))
-			} else {
-				app.session.settings.pinch_zoom && scale_block(app, id, scale)
-			};
-			if changed {
+			if app.session.settings.pinch_zoom && scale_block(app, id, scale) {
 				app.render();
 			}
 		});
+	});
+}
+
+/// Capture before a tab strip, sidebar or different split can take the wheel.
+/// Linux and Windows deliver Ctrl+wheel notches as phaseless magnification;
+/// a touchpad can send precise wheel deltas instead.
+fn wheel(doc: &mut Document, ev: &mut Event) {
+	if !doc.has_class(doc.root(), "tn-desktop") {
+		return;
+	}
+	let dy = match ev.kind {
+		EventKind::Magnify if ev.phase == ScrollPhase::None => 1.0 - ev.scale,
+		EventKind::Wheel if ev.mods.primary => {
+			if ev.mods.shift && ev.delta.y == 0.0 {
+				ev.delta.x
+			} else {
+				ev.delta.y
+			}
+		},
+		_ => return,
+	};
+	if dy == 0.0 {
+		return;
+	}
+	ev.stop();
+	ev.prevent();
+	let precise = ev.kind == EventKind::Wheel && ev.precise && dy.abs() < 50.0;
+	super::defer_tracked(doc, move |app| {
+		let Some(id) = app.session.focus_id() else {
+			return;
+		};
+		let changed = if precise {
+			scale_block(app, id, (-dy / 100.0).exp())
+		} else {
+			step_block(app, id, Some(if dy < 0.0 { 1 } else { -1 }))
+		};
+		if changed {
+			app.render();
+		}
 	});
 }
 
@@ -264,32 +279,15 @@ fn set_ui(app: &mut Tern, px: u16) {
 /// Listens for pinches anywhere in the window.
 pub fn mount(app: &mut Tern) {
 	let body = app.ui.body();
-	// A block consumes its own zoom first. The title bar and sidebars
-	// leave it to the desktop, including precise Ctrl+scroll.
-	app.ui.on_event(body, EventKind::Wheel, |doc, ev| {
-		if ev.is_prevented()
-			|| !ev.mods.primary
-			|| ev.delta.y == 0.0
-			|| !doc.has_class(doc.root(), "tn-desktop")
-		{
-			return;
-		}
-		ev.prevent();
-		let step = if ev.delta.y < 0.0 { 1 } else { -1 };
-		super::defer_tracked(doc, move |app| step_ui(app, Some(step)));
-	});
+	let root = app.ui.root();
+	app.ui.on_capture_event(root, EventKind::Wheel, wheel);
+	app.ui.on_capture_event(root, EventKind::Magnify, wheel);
 	app.ui.on_event(body, EventKind::Magnify, |doc, ev| {
-		// A pinch over a picture in picture resizes it instead.
-		if ev.is_prevented() {
+		// A desktop pinch is handled by its block, never by the frame.
+		if ev.is_prevented() || doc.has_class(doc.root(), "tn-desktop") {
 			return;
 		}
 		let (phase, scale) = (ev.phase, ev.scale);
-		if phase == ScrollPhase::None && doc.has_class(doc.root(), "tn-desktop") && scale != 1.0 {
-			ev.prevent();
-			let step = if scale > 1.0 { 1 } else { -1 };
-			super::defer_tracked(doc, move |app| step_ui(app, Some(step)));
-			return;
-		}
 		if matches!(phase, ScrollPhase::Began | ScrollPhase::Changed) {
 			ev.prevent();
 		}
@@ -305,15 +303,7 @@ fn magnify(app: &mut Tern, phase: ScrollPhase, ev_scale: f32) {
 		return;
 	}
 	let (font, scale) = match phase {
-		ScrollPhase::Began => {
-			let settings = &app.session.settings;
-			let size = if app.ui.has_class(app.ui.root(), "tn-desktop") {
-				settings.ui_size()
-			} else {
-				settings.font_size
-			};
-			(size, ev_scale)
-		},
+		ScrollPhase::Began => (app.session.settings.font_size, ev_scale),
 		ScrollPhase::Changed => match app.zoom.pinch {
 			Some((font, scale)) => (font, scale * ev_scale),
 			None => return,
@@ -326,9 +316,7 @@ fn magnify(app: &mut Tern, phase: ScrollPhase, ev_scale: f32) {
 	};
 	app.zoom.pinch = Some((font, scale));
 	let px = sized(font, scale);
-	if app.ui.has_class(app.ui.root(), "tn-desktop") {
-		set_ui(app, px);
-	} else if px != app.session.settings.font_size {
+	if px != app.session.settings.font_size {
 		app.session.zoom_font(px);
 		app.render();
 	}

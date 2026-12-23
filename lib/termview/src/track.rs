@@ -21,14 +21,19 @@ impl Grid {
 	/// mark it heads for, so the tick pressed lights at once instead of each
 	/// one the glide passes. A tick moves only once it lands on another
 	/// device pixel, so the sub-pixel drift of blocks re-measured while
-	/// scrolling leaves it where it is drawn.
-	fn sync_ticks(&mut self, ui: &mut Document, track: f32, total: f64) {
-		let lead = self.view.scroll
-			+ if self.track.compact {
-				40.0
+	/// scrolling leaves it where it is drawn. Returns the emphasized tick.
+	pub(super) fn sync_ticks(&mut self, ui: &mut Document, track: f32, total: f64) -> Option<usize> {
+		let lead = if self.track.compact {
+			if self.view.scroll >= self.tail() - 0.5 {
+				total
 			} else {
-				self.view.view_h * READING
-			};
+				// Navigation places a prompt MARK_LEAD below the top. A
+				// larger reading band can skip several tightly folded turns.
+				self.view.scroll + MARK_LEAD + 0.5
+			}
+		} else {
+			self.view.scroll + self.view.view_h * READING
+		};
 		let scale = ui.scale;
 		let device = |y: f32| (y * scale).round();
 		let cached = self.track.compact && !self.track.dirty;
@@ -97,6 +102,9 @@ impl Grid {
 		}
 		tick_at.truncate(n);
 		self.track.dirty = false;
+		if self.track.hovered.is_some_and(|i| i >= n) || self.track.pointer.is_some_and(|i| i >= n) {
+			rail::cancel(ui, self);
+		}
 		let lit = self
 			.track
 			.pointer
@@ -117,7 +125,7 @@ impl Grid {
 					.lit(lit.is_some_and(|i| i * slots / n == slot))
 			});
 			overview::set_marks(ui, self.track.bar, marks);
-			return;
+			return lit;
 		}
 		// The rail measures in content px ([`Grid::sync_bar`]).
 		let unit = total / f64::from(track);
@@ -127,6 +135,7 @@ impl Grid {
 				.label(Rc::clone(&t.label))
 		});
 		overview::set_marks(ui, self.track.bar, marks);
+		lit
 	}
 
 	/// Hides the scroll rail on the next draw while the host shows an empty
@@ -163,11 +172,13 @@ impl Grid {
 		let compact = !ui
 			.ancestors(self.root)
 			.any(|el| ui.has_class(el, "tn-phone"))
-			&& self
-				.surfaces
-				.blocks
-				.iter()
-				.any(|block| !block.marks.is_empty());
+			&& self.surfaces.anchors.iter().any(|&(_, key)| {
+				self
+					.surfaces
+					.blocks
+					.iter()
+					.any(|block| block.key == key && !block.marks.is_empty())
+			});
 		if compact != self.track.compact {
 			rail::cancel(ui, self);
 			self.track.compact = compact;
@@ -212,7 +223,7 @@ impl Grid {
 		};
 		let track = (self.bar_lift(docked) - self.bar_lift(self.dock.docked))
 			.mul_add(scale, overview::track_rect(ui, bar).h);
-		self.sync_ticks(ui, track, total);
+		let _ = self.sync_ticks(ui, track, total);
 		overview::set_view(ui, self.track.bar, self.view.view_h, total, self.view.scroll);
 	}
 

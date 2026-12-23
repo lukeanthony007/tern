@@ -815,17 +815,20 @@ pub const DEFAULTS: &[(&str, Action)] = &[
 	("apple:cmd+backspace", Action::Send(Cow::Borrowed(b"\x15"))),
 	("apple:alt+cmd+p", Action::Run(Command::InsertPath)),
 	("pc:ctrl+shift+/", Action::Run(Command::InsertPath)),
-	// Add Alt to the block zoom keys for the frame. Ctrl+Alt+minus
-	// without Shift already splits a notebook cell.
-	("pc:ctrl+alt+shift+equal", Action::UiUp),
-	("pc:ctrl+alt+shift+minus", Action::UiDown),
-	("pc:ctrl+alt+shift+digit_0", Action::UiReset),
-	// Ctrl+Shift font keys by position: where ⇧0 types `=` (Turkish Q),
+	// Ctrl+plus/minus size only the frame, with or without Shift.
+	// Keep these positional: where ⇧0 types `=` (Turkish Q),
 	// Ctrl+Shift+0 stays tab 10.
-	("pc:ctrl+shift+equal", Action::Run(Command::FontUp)),
+	("pc:ctrl+equal", Action::UiUp),
+	("pc:ctrl+shift+equal", Action::UiUp),
+	("pc:ctrl+minus", Action::UiDown),
+	("pc:ctrl+shift+minus", Action::UiDown),
+	("pc:ctrl+alt+shift+digit_0", Action::UiReset),
+	// Add Alt+Shift for block font keys; Ctrl+scroll stays block-local.
+	// Ctrl+Alt+minus without Shift already splits a notebook cell.
+	("pc:ctrl+alt+shift+equal", Action::Run(Command::FontUp)),
 	("apple:cmd+=", Action::Run(Command::FontUp)),
 	("apple:shift+cmd+=", Action::Run(Command::FontUp)),
-	("pc:ctrl+shift+minus", Action::Run(Command::FontDown)),
+	("pc:ctrl+alt+shift+minus", Action::Run(Command::FontDown)),
 	("cmd+-", Action::Run(Command::FontDown)),
 	("pc:ctrl+shift+backspace", Action::Run(Command::FontReset)),
 	("apple:cmd+0", Action::Run(Command::FontReset)),
@@ -2129,12 +2132,12 @@ mod tests {
 		let cs = Modifiers { primary: true, shift: true, ..Modifiers::default() };
 		let pc = |press: KeyPress| first_on(Keyboard::Windows, &press);
 		// Turkish Q: Ctrl+Shift+3 types `^` (US ⇧6), Ctrl+Shift+4 `+` (US ⇧=),
-		// Ctrl+Shift+0 `=`; the font keys are where US `=` and `-` are.
+		// Ctrl+Shift+0 `=`; the frame size keys are where US `=` and `-` are.
 		assert_eq!(pc(press('^', cs, Code::Digit3, '3')), Some(Action::Tab(2)));
 		assert_eq!(pc(press('+', cs, Code::Digit4, '4')), Some(Action::Tab(3)));
 		assert_eq!(pc(press('=', cs, Code::Digit0, '0')), Some(Action::Tab(9)));
-		assert_eq!(pc(press('_', cs, Code::Equal, '-')), Some(Action::Run(Command::FontUp)));
-		assert_eq!(pc(press('?', cs, Code::Minus, '*')), Some(Action::Run(Command::FontDown)));
+		assert_eq!(pc(press('_', cs, Code::Equal, '-')), Some(Action::UiUp));
+		assert_eq!(pc(press('?', cs, Code::Minus, '*')), Some(Action::UiDown));
 		// AZERTY: the digit row types `&` alone; ⌘ on it is still tab 1.
 		let cmd = Modifiers { primary: true, ..Modifiers::default() };
 		assert_eq!(first_of(&press('&', cmd, Code::Digit1, '&')), Some(Action::Tab(0)));
@@ -2157,7 +2160,7 @@ mod tests {
 		assert_eq!(cs(Key::Char('t')), run(Command::NewTab));
 		assert_eq!(cs(Key::Char('T')), run(Command::NewTab));
 		assert_eq!(cs(Key::Char('>')), run(Command::MoveTabRight));
-		assert_eq!(cs(Key::Char('+')), run(Command::FontUp));
+		assert_eq!(cs(Key::Char('+')), Some(Action::UiUp));
 		assert_eq!(cs(Key::Char('@')), Some(Action::Tab(1)));
 		assert_eq!(cs(Key::Char('0')), Some(Action::Tab(9)));
 		assert_eq!(cs(Key::Enter), run(Command::SplitRight));
@@ -2244,6 +2247,29 @@ mod tests {
 		assert_eq!(first(Key::Char('l'), false, true, false, false), None);
 		assert_eq!(first(Key::Char('a'), false, false, false, false), None);
 		assert_eq!(first(Key::Enter, false, false, false, false), None);
+	}
+
+	#[test]
+	fn pc_zoom_keys_resize_frame_instead_of_focused_block() {
+		for keyboard in [Keyboard::Linux, Keyboard::Windows, Keyboard::Swapped] {
+			let (map, errors) = Keymap::on(keyboard, &Settings::default(), &[]);
+			assert!(errors.is_empty(), "{errors:?}");
+			for (key, shift, expected) in [
+				('=', false, Action::UiUp),
+				('+', true, Action::UiUp),
+				('-', false, Action::UiDown),
+				('_', true, Action::UiDown),
+			] {
+				let mods = Modifiers { primary: true, shift, ..Modifiers::default() };
+				let press = us_press(Key::Char(key), mods);
+				let actions = Shortcut::pressed(&press)
+					.map(|chord| map.get(&[chord]))
+					.find(|actions| !actions.is_empty());
+				assert_eq!(actions, Some([expected].as_slice()), "{keyboard:?}: Ctrl+{key}");
+			}
+			assert_eq!(pc(&map, Key::Char('+'), true, true, true, false), run(Command::FontUp));
+			assert_eq!(pc(&map, Key::Char('_'), true, true, true, false), run(Command::FontDown));
+		}
 	}
 
 	#[test]
