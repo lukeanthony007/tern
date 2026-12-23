@@ -15660,7 +15660,12 @@ fn empty_replies_of_requests_that_only_called_tools_keep_the_work_run_whole() {
 	assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
 	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane).len(), 4, "empty replies add no step, the thought is its own");
+	assert_eq!(work_lines(&pane), ["Thought"]);
+	pane.click(work_line(&pane, "Thought"));
+	pane.sync();
+	show_batches(&mut pane);
+	pane.pass(FOLDED_MS);
+	assert_eq!(work_lines(&pane).len(), 4, "empty replies add no step under the thought");
 }
 
 /// A request interrupted before it answered (a model switch mid-turn, which
@@ -15676,9 +15681,8 @@ fn a_reply_interrupted_before_it_answered_keeps_the_work_run_whole() {
 		{"id": "r1.k0/head", "k": "text", "p": {"text": "Thought"}},
 		{"id": "r1.k0/body", "k": "md", "p": {"text": "Reasoning."}},
 	]});
-	let lines = [vec!["Read it", "Find it", "Check it", "Grep it"], vec![
-		"Read it", "Find it", "Thought", "Check it", "Grep it",
-	]];
+	let lines =
+		[vec!["Read it", "Find it", "Check it", "Grep it"], vec!["Read it", "Find it", "Thought"]];
 	for (kids, lines) in [json!([footer.clone()]), json!([thought, footer])]
 		.into_iter()
 		.zip(lines)
@@ -17559,7 +17563,8 @@ fn a_live_thought_a_call_follows_shows_whole_until_it_ends_and_folds_to_its_line
 	pane.pass(FOLDED_MS);
 	let ui = &pane.app.ui;
 	assert!(ui.has_class(pane.el("r0").expect("drawn"), "sf-folded"), "it folds once it ended");
-	assert_eq!(work_lines(&pane), ["Build it", "Thought for 2s", "Test it"], "to its line");
+	assert_eq!(work_lines(&pane), ["Build it", "Thought for 2s"]);
+	assert!(pane.shown(pane.el("u").expect("the running tool remains visible")));
 }
 
 /// A pane drawing `code` node `src`: `n` numbered lines with `props` over
@@ -18086,18 +18091,15 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	pane.click(heads[0]);
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(
-		work_lines(&pane),
-		["Thought for 3s", "Bash", "Read"],
-		"the chained thoughts are one step"
-	);
+	assert_eq!(work_lines(&pane), ["Thought for 3s"], "the chained thoughts are one step");
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);
-		for id in ["a", "t", "t2"] {
-			assert!(has(id, "sf-work"), "{id} is work");
-		}
+		assert!(has("a", "sf-work"));
 		assert!(folds(&pane, "b"), "the chained reply folds with its step");
+		for id in ["t", "t2"] {
+			assert!(folds(&pane, id), "closed thoughts fold their calls");
+		}
 		for id in ["p1", "c", "p2"] {
 			assert!(!has(id, "sf-work"), "{id} is no work");
 		}
@@ -18107,9 +18109,13 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	// marks their chained thoughts.
 	pane.click(work_line(&pane, "Thought for 3s"));
 	pane.sync();
+	assert_eq!(work_lines(&pane), ["Thought for 3s", "Bash", "Read"]);
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);
+		for id in ["t", "t2"] {
+			assert!(has(id, "sf-work"), "{id} is work");
+		}
 		assert!(has("a.k0", "sf-thought-lead"), "the first thought leads the chain");
 		assert!(has("b.k0", "sf-thought-more"), "the next reply's thought follows it");
 	}
