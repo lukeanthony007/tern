@@ -25,7 +25,7 @@
 //! nav.ft[aria-label=Files]   (.t-changes / .t-refs: that tab shows; .tabs: the title bar shows
 //!                            the views, [`band`])
 //!   header.ft-head
-//!     button.ft-title  glyph · root name · host chip · chevron (the views' door, [`switch`])
+//!     button.ft-title  glyph · root name · chevron (desktop sidebar menu, else the views' door, [`switch`])
 //!     div.ft-tools     pin · plugins · more (new file, collapse all, …) · hide
 //!     div.ft-views[role=tablist]  Files · Changes · Branches & tags, dropped from the title
 //!   div.ft-filter   funnel · input · count (shown on ⌘F or /)
@@ -278,6 +278,7 @@ impl RetainedComponent for FilesPane {
 			stencil_ui::Retention::FRAGMENT
 		};
 		let mut input = NodeId::default();
+		let embedded = head.embedded;
 		ui!(patch doc, root =>
 			<nav class="ft"
 				class:offline={head.offline}
@@ -288,16 +289,15 @@ impl RetainedComponent for FilesPane {
 				aria-label={stencil_i18n::tr!("files_carly.files_mod.files")}>
 				<header class="ft-head" class:pinned={head.pinned}
 					style:--ft-pb={head.plugins.len()}>
-					if head.embedded {
-						<button class="icon-btn ft-hb ws-files-menu" aria-label="Switch sidebar view"
-							title="Switch sidebar view" aria-haspopup="menu"
-							on:click={|doc, ev| { doc.emit(ev.current, TreeAction::DesktopMenu(ev.current)); }}>
-							<i:chev/>
-						</button>
-					}
-					<button class="ft-title" type="button" disabled={(!head.in_repo).then_some(true)}
-						title={head.has_root.then_some(head.name.as_str())}
-						on:click={TreeAction::SwitchToggle}>
+					<button class="ft-title" type="button" disabled={(!head.embedded && !head.in_repo).then_some(true)}
+						title={(!head.embedded && head.has_root).then_some(head.name.as_str())}
+						on:click={move |doc, ev| {
+							doc.emit(ev.current, if embedded {
+								TreeAction::DesktopMenu(ev.current)
+							} else {
+								TreeAction::SwitchToggle
+							});
+						}}>
 						<span class="ft-gl" aria-hidden="true"><i:folder/></span>
 						<span class="ft-name" class:mid={tail.is_some()} class:none={!head.has_root && !head.pending}>
 							if let Some(at) = tail {
@@ -739,7 +739,7 @@ pub fn show_tab(app: &mut Tern, tab: FilesTab) {
 fn sync_tabs(app: &mut Tern) {
 	let repo = in_repo(app);
 	let menu = repo && !band::holds(app);
-	let shown = (tab(app), repo, menu);
+	let shown = (tab(app), repo, menu, embedded(app));
 	let Some((_, tabs, _)) = switch_nodes(app) else {
 		return;
 	};

@@ -1,7 +1,8 @@
 //! The Files pane's view switcher: the header's title.
 //!
-//! In a git checkout the title (folder glyph, root name, host chip and a
-//! chevron) is the door to the pane's views (Files, Changes, Branches &
+//! In the desktop frame the title is the single sidebar-menu button.
+//! Else, in a git checkout the title (folder glyph, root name, host chip
+//! and a chevron) is the door to the pane's views (Files, Changes, Branches &
 //! tags): a click on it, or ↓ while it has focus, drops them down out of it
 //! as one body with it (`.ft-views.open`, files.css), the view shown
 //! marked. A choice shows that view and folds the column, as do Esc,
@@ -35,7 +36,8 @@ pub fn attach(app: &mut Tern) {
 /// Offers the views from the title while the pane follows a git checkout
 /// (`on`), else folds them and leaves the title a label.
 pub fn offer(app: &mut Tern, on: bool) {
-	if !on {
+	let embedded = super::embedded(app);
+	if !on || embedded {
 		fold(app);
 	}
 	let expanded = is_open(app);
@@ -43,8 +45,11 @@ pub fn offer(app: &mut Tern, on: bool) {
 		return;
 	};
 	let ui = &mut app.ui;
-	ui.toggle_class(views, "on", on);
-	if on {
+	ui.toggle_class(views, "on", on && !embedded);
+	if embedded {
+		ui.remove_attr(title, "disabled");
+		ui.set_attr(title, "aria-haspopup", "menu");
+	} else if on {
 		ui.remove_attr(title, "disabled");
 		ui.set_attr(title, "aria-haspopup", "true");
 		ui.set_attr(title, "aria-expanded", if expanded { "true" } else { "false" });
@@ -121,6 +126,12 @@ fn fold_doc(doc: &mut Document, title: NodeId, views: NodeId) {
 /// Keys on the title and the views: ↓ on the title drops them, focus on
 /// the view shown; Esc folds them.
 fn key(doc: &mut Document, ev: &mut Event, title: NodeId, views: NodeId, tab_buttons: [NodeId; 3]) {
+	if doc
+		.ancestors(title)
+		.any(|node| doc.has_class(node, "ft") && doc.has_class(node, "embedded"))
+	{
+		return;
+	}
 	match ev.key {
 		Some(Key::Down) if ev.target == title => {
 			if !doc.has_class(views, "on") {
