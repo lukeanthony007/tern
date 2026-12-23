@@ -19,6 +19,7 @@ Page names are lowercase and case-sensitive:
 | `appearance` | Themes, appearance and interface style. |
 | `terminal` | Program surfaces and the built-in profile. |
 | `lenses` | A switch for each built-in command lens. |
+| `files` | File tree, hover previews, editing and saving. |
 | `databases` | SQLite blocks. |
 | `notebooks` | Notebook kernel, editing, running, outputs and saving. Desktop only. |
 | `carly` | Model, memory, voice and heartbeat. Desktop only. |

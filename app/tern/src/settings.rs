@@ -1250,6 +1250,8 @@ pub struct FileTreeSettings {
 	pub descending:     bool,
 	/// The tree reveals the active editor block's file.
 	pub reveal:         bool = true,
+	/// Resting the pointer on a file in Files or Changes shows a read-only preview.
+	pub preview_hover:  bool,
 	/// A single click glimpses a file (`session::glimpse`); off, it only
 	/// selects it, and a double click or Space glimpses it.
 	pub preview_click:  bool = true,

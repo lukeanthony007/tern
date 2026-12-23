@@ -1,7 +1,7 @@
 //! The Files pane's hover card.
 //!
-//! The pointer resting [`DELAY_MS`] on a file
-//! row (the tree's `.ft-row`, the Changes tab's `.ki-file`) flies the file
+//! With Preview files on hover enabled, the pointer resting [`DELAY_MS`] on a
+//! file row (the tree's `.ft-row`, the Changes tab's `.ki-file`) flies the file
 //! out of it in a read-only peek ([`quicklook::hover_row`]), timed like a
 //! tooltip:
 //! - while a card shows, moving to another file row moves the card there at
@@ -124,10 +124,10 @@ pub fn attach(app: &mut Tern) {
 	});
 }
 
-/// Whether no card may show now: a glimpse shows, a pane is dragged, a
-/// menu or another peek is open, or the pointer is a finger.
+/// Whether hover previews are off or another interaction takes precedence.
 pub fn blocked(app: &Tern) -> bool {
-	app.tree.flyout.touch
+	!app.session.settings.file_tree.preview_hover
+		|| app.tree.flyout.touch
 		|| app.session.glimpse().is_some()
 		|| app.pane_drag.dragging().is_some()
 		|| crate::view::menus::is_open(app)
@@ -143,7 +143,9 @@ fn moved(app: &mut Tern, touch: bool) {
 /// Notes that the pointer moved over the pane or the card: [`settle`] runs
 /// once before the next frame, however many moves arrive until then.
 pub fn follow(app: &mut Tern) {
-	if std::mem::replace(&mut app.tree.flyout.noted, true) {
+	if !app.session.settings.file_tree.preview_hover
+		|| std::mem::replace(&mut app.tree.flyout.noted, true)
+	{
 		return;
 	}
 	let root = app.tree.root;

@@ -64,8 +64,19 @@ fn virtual_rows_keep_each_icon_and_name_on_one_line() {
 }
 
 #[test]
+fn file_previews_wait_for_a_click_unless_hover_is_enabled() {
+	let mut session = files("files-preview-click", 1280.0);
+	run(&mut session, "hover \".ft-row[data-name='readme.md']\"");
+	run(&mut session, "wait 500");
+	assert!(quicklook::row_card(session.app()).is_none());
+	run(&mut session, "click \".ft-row[data-name='readme.md']\"");
+	assert!(session.app().session.glimpse().is_some());
+}
+
+#[test]
 fn scrolling_past_files_does_not_open_a_preview_for_each_row() {
 	let mut session = files("files-scroll-preview", 1280.0);
+	session.app().session.settings.file_tree.preview_hover = true;
 	run(&mut session, "files model 10000");
 	run(&mut session, "hover \".ft-row[data-name='file000_000006.rs']\"");
 	run(&mut session, "wait 500");
@@ -79,6 +90,10 @@ fn scrolling_past_files_does_not_open_a_preview_for_each_row() {
 	run(&mut session, "wait 500");
 	let (_, file) = quicklook::row_card(session.app()).expect("a new rest opens the new file");
 	assert!(file.path.ends_with("file000_000017.rs"));
+	let app = session.app();
+	app.session.settings.file_tree.preview_hover = false;
+	app.render();
+	assert!(quicklook::row_card(app).is_none(), "turning off previews closes the card");
 }
 
 #[test]

@@ -1046,6 +1046,10 @@ pub fn sync(app: &mut Tern) {
 		}
 		return;
 	}
+	// Another window can turn previews off while the pointer is still on a row.
+	if !app.session.settings.file_tree.preview_hover {
+		flyout::dismiss(app);
+	}
 	let open = is_open(app);
 	sync_toggles(app, open);
 	band::sync(app);

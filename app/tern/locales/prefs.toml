@@ -54731,6 +54731,12 @@ vi = "Ngăn Tệp"
 zh-Hans = "文件窗格"
 zh-Hant = "檔案窗格"
 
+[prefs.files.preview_hover]
+en = "Preview files on hover"
+
+[prefs.files.preview_hover_hint]
+en = "Show a Peek card when the pointer rests on a file in Explorer or Changes."
+
 [prefs.files.reading]
 en = "Reading"
 ar = "القراءة"

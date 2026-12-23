@@ -3,6 +3,9 @@
 # header, the text read-only and centered on its first change (row 15, line 58). A click on the row
 # glimpses the file, the glimpse growing out of the card and opening on the same change.
 ready
+prefs search "Preview files on hover"
+click "[aria-label='Preview files on hover']"
+prefs close
 files fixture git
 ready
 files expand src src/view

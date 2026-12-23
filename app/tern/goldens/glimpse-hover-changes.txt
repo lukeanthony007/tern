@@ -1,11 +1,12 @@
 # The same hover card from the Files pane's Changes tab: the pointer resting on a changed file's row
 # shows the working-tree file, centered on its first change.
 ready
+prefs search "Preview files on hover"
+click "[aria-label='Preview files on hover']"
+prefs close
 files fixture git
 ready
-click .ft-title
-wait 400
-click ".ft-views .ft-view:nth-child(2)"
+click ".tb-fv .fv-b[aria-label='Changes']"
 git wait
 hover ".ki-row.ki-file[data-path='src/view/rows.rs'] .ki-name"
 wait 1000

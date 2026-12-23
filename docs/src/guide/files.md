@@ -16,10 +16,14 @@ outside any repository.
 A click on a file glimpses it: Tern shows it in a card over your blocks
 until you click elsewhere. ↑ and ↓ step through files and Esc closes the
 card. Double-click a file, or drag it onto a pane or tab, to keep it open
-as a file block. Settings › General › Files › Open on click turns the
-glimpse off, so a click only selects (double-click or Space opens).
+as a file block. Turn off **Open on click** in Settings › Files & Editor
+to select with a click instead (double-click or Space opens).
 
-Settings › General › Files also sets:
+To see a read-only Peek card without clicking, turn on **Preview files on
+hover**. This works in the file tree and Changes, independently of **Open
+on click**. Hover previews are off by default.
+
+Settings › Files & Editor › Files pane also sets:
 
 - **Show hidden files**: dotfiles show. `.git` and `.DS_Store` never do.
 - **Show ignored files**: what git ignores shows dimmed.

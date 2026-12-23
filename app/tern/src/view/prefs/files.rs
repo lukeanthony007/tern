@@ -197,6 +197,16 @@ fn opening(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsModel) {
 		prefs,
 		model,
 		sec,
+		&stencil_i18n::tr!("prefs.files.preview_hover"),
+		&stencil_i18n::tr!("prefs.files.preview_hover_hint"),
+		|s| s.file_tree.preview_hover,
+		|s, v| s.file_tree.preview_hover = v,
+	);
+	switch(
+		doc,
+		prefs,
+		model,
+		sec,
 		&stencil_i18n::tr!("prefs.pages.open_on_click"),
 		&stencil_i18n::tr!("prefs.pages.a_click_previews_a_file_otherwise_double"),
 		|s| s.file_tree.preview_click,
