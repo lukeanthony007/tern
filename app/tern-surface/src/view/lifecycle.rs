@@ -559,6 +559,7 @@ impl View {
 		decos |= sync_brand(&mut cx);
 		decos |= sync_attach(&mut cx);
 		changed |= sync_expand(&mut cx);
+		composer::sync_call(&mut cx);
 		changed |= sync_slot(&mut cx);
 		decos |= sync_place(&mut cx);
 		changed |= sync_tags(&mut cx);

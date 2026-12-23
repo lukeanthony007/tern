@@ -33,6 +33,13 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 				}
 				continue;
 			},
+			Do::Call(act) => {
+				if composer::call_ready(cx, node) {
+					cx.st.out.push(Output::Call);
+					continue;
+				}
+				act
+			},
 			Do::Action(act) => act,
 		};
 		if item.is_none()
@@ -659,6 +666,25 @@ pub fn click_selected(ui: &stencil_ui::Document) -> bool {
 /// on the next sync, after the composition under way
 /// ([`commit_composition`]).
 pub fn run_action(st: &mut State, ui: &mut stencil_ui::Document, id: &str, act: &str, ev: &Event) {
+	if st.host.native_call
+		&& ev.kind == EventKind::Click
+		&& ev.button == PointerButton::Primary
+		&& ev.pointer.kind == stencil_ui::PointerType::Mouse
+		&& ev.clicks > 0
+		&& editing::composer_editor(ui, st).is_some_and(|(_, m)| kinds::editor::empty(ui, m))
+		&& st.nodes.get(id).is_some_and(|m| {
+			ui.attr(m.el, "data-role").and_then(|a| a.text()).as_deref() == Some("omp.composer.send")
+		}) {
+		commit_composition(st, ui);
+		st.pointer.acts.push(Act {
+			id:   id.to_owned(),
+			item: None,
+			what: Do::Call(act.to_owned()),
+			mods: ev.mods,
+		});
+		st.dirty = true;
+		return;
+	}
 	run_act(st, ui, id, act, ev.mods);
 }
 

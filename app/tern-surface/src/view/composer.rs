@@ -7,6 +7,96 @@ use stencil_ui::css::Transform;
 
 use super::*;
 
+impl View {
+	/// Enables the host's call on left-clicking an idle, empty OMP Send.
+	/// The host must restrict this to panes it can call locally.
+	pub fn set_native_call(&mut self, enabled: bool) {
+		let mut st = self.st.borrow_mut();
+		if st.host.native_call != enabled {
+			st.host.native_call = enabled;
+			st.dirty = true;
+		}
+	}
+}
+
+/// Exact eligibility, resolved against both the current frame and local edits.
+pub(super) fn call_ready(cx: &Cx<'_>, send: &Node) -> bool {
+	if !cx.st.host.native_call
+		|| cx.st.host.copy
+		|| cx.st.host.offline
+		|| cx.st.host.hibernated
+		|| !cx.surface.is_open()
+		|| !cx.surface.listens()
+		|| cx.env.surfaces.app().is_some_and(|app| app != "omp")
+		|| Props(send.props()).str("role") != Some("omp.composer.send")
+		|| Props(send.props()).flag("hidden")
+		|| Props(send.props()).flag("disabled")
+		|| Props(send.props()).flag("busy")
+	{
+		return false;
+	}
+	let doc = cx.doc();
+	let Some(col) =
+		composer_node(cx.st, doc).filter(|col| Props(col.props()).str("role") == Some("omp.editor"))
+	else {
+		return false;
+	};
+	if find(doc, col, |n| n.id() == send.id()).is_none()
+		|| doc.get("dock").is_some_and(|dock| {
+			find(doc, dock, |n| {
+				let p = Props(n.props());
+				matches!(p.str("role"), Some("omp.composer.stop" | "omp.working.stop"))
+					&& !p.flag("hidden")
+			})
+			.is_some()
+		})
+		|| find(doc, col, |n| {
+			part::composer(n) == Some("attachments") && doc.children(n).next().is_some()
+		})
+		.is_some()
+	{
+		return false;
+	}
+	let Some(editor) = find(doc, col, |n| n.kind() == Kind::Editor) else {
+		return false;
+	};
+	editor.text().is_empty()
+		&& Props(editor.props()).str("text").is_none_or(str::is_empty)
+		&& cx
+			.st
+			.nodes
+			.get(editor.id())
+			.is_some_and(|m| kinds::editor::empty(cx.ui, m))
+}
+
+/// The existing Send tooltip names the call only while it is available.
+pub(super) fn sync_call(cx: &mut Cx<'_>) {
+	if !cx.st.host.native_call && !cx.st.host.call_label {
+		return;
+	}
+	let Some(send) = composer_node(cx.st, cx.doc()).and_then(|col| {
+		find(cx.doc(), col, |n| Props(n.props()).str("role") == Some("omp.composer.send"))
+	}) else {
+		return;
+	};
+	let Some(el) = cx.st.nodes.get(send.id()).map(|m| m.el) else {
+		return;
+	};
+	if call_ready(cx, send) {
+		cx.ui.set_attr(el, "title", "Start Style call");
+		cx.ui.set_attr(el, "aria-description", "Start Style call");
+		cx.st.host.call_label = true;
+	} else if cx.st.host.call_label {
+		if let Some(title) = Props(send.props()).str("title") {
+			cx.ui.set_attr(el, "title", title.to_owned());
+		} else {
+			cx.ui.remove_attr(el, "title");
+		}
+		cx.ui.remove_attr(el, "aria-description");
+		cx.st.host.call_label = false;
+	}
+}
+
 /// A level above the subagent omp shows ([`ancestors`]).
 pub struct Level {
 	/// What it is called.

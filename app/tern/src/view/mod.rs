@@ -118,6 +118,7 @@ pub mod managed;
 mod manual;
 pub mod menus;
 pub mod monochrome;
+mod native_call;
 #[cfg(native)]
 pub mod navworld;
 pub mod needs;

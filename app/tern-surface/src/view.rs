@@ -815,6 +815,10 @@ pub enum Output {
 	/// a touch control standing in for keys the program reads (the phone's
 	/// rewind steppers and branch pills).
 	Press(Vec<stencil_term::Key>),
+	/// Start the host's call from an idle, empty OMP Send button.
+	/// Hosts opt in with [`View::set_native_call`]; keyboard input never emits
+	/// it.
+	Call,
 	/// Read the visible markdown of an assistant reply after an explicit click.
 	#[cfg(desktop)]
 	ReadAloud(String),
@@ -1576,6 +1580,8 @@ enum Do {
 	/// Runs this action (`toggle`, `copy`, `open`, `zoom`, `select`,
 	/// `activate` or custom).
 	Action(String),
+	/// A left click on Send: try the host's call before its ordinary action.
+	Call(String),
 	/// Reports a control the user flipped ([`kinds::el::changed`]).
 	Flip,
 	/// Copies a thought's text ([`crate::thoughts::text`]): its Copy button.
@@ -1722,44 +1728,48 @@ pub struct State {
 /// The host's flags as of the last sync, which handlers read between syncs.
 #[derive(Default)]
 pub struct Host {
+	/// The host can start a call for this locally hosted surface.
+	pub(crate) native_call: bool,
+	/// The last sync replaced the program's Send tooltip with a call label.
+	pub(crate) call_label:  bool,
 	/// [`Env::phone`] at the last sync: long presses open the hold menu.
-	pub(crate) phone:      bool,
+	pub(crate) phone:       bool,
 	/// [`Env::visible`] at the last sync. Out of sight, a host lays the view
 	/// out for a capture or to warm it up, so what comes to the dock or
 	/// leaves it does so at once
 	/// ([`State::out_of_sight`]).
-	visible:               bool,
+	visible:                bool,
 	/// The host took the view out of sight ([`View::away`]) and has not
 	/// synced it in sight since.
-	away:                  bool,
+	away:                   bool,
 	/// The frame (document ms) whose sync brought the view back into sight
 	/// after [`View::away`]: until a later frame, what arrived meanwhile
 	/// shows as arrived ([`State::out_of_sight`]).
-	back:                  Option<f64>,
+	back:                   Option<f64>,
 	/// The document shown on return or a conversation switch. Its blocks
 	/// are not live arrivals even if mounted several frames later.
-	settled_through:       Option<EpochId>,
+	settled_through:        Option<EpochId>,
 	/// [`Surface::listens`] at the last sync, or the surface hibernated
 	/// (its controls' events are the host's to wake the program with):
 	/// controls flip only then.
-	pub(crate) listens:    bool,
+	pub(crate) listens:     bool,
 	/// [`Surface::is_hibernated`] at the last sync: no program advances its
 	/// timers, rates or streams ([`View::tick`]), and its composer edits
 	/// locally ([`View::local_draft`]).
-	pub(crate) hibernated: bool,
+	pub(crate) hibernated:  bool,
 	/// The link to the program is lost ([`View::set_offline`]): its editors
 	/// edit their drafts here until it is back.
-	pub(crate) offline:    bool,
+	pub(crate) offline:     bool,
 	/// [`Env::native_editing`] at the last sync, for a program that applies
 	/// `edit` events.
-	pub native_edit:       bool,
+	pub native_edit:        bool,
 	/// The events the program applies beyond the core set.
-	pub(crate) features:   ProgramFeatures,
+	pub(crate) features:    ProgramFeatures,
 	/// [`Env::plain_links`] at the last sync.
-	plain_links:           bool,
+	plain_links:            bool,
 	/// A copy of a view shown elsewhere ([`View::mount_copy`]): it shows no
 	/// toasts, which the view it copies shows once.
-	pub(crate) copy:       bool,
+	pub(crate) copy:        bool,
 }
 
 impl Host {

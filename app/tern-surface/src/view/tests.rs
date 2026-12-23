@@ -114,6 +114,201 @@ fn settle(ui: &mut UiDocument, view: &mut View, screen: &Screen, key: SurfaceId)
 	}
 }
 
+/// An OMP composer with the host's call capability, but no call automatically.
+fn native_call_composer() -> Keyboard {
+	let mut pane = Keyboard::new();
+	pane.screen.feed(
+		b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"omp\",\"features\":[\"edit\",\"send\"]}\x1b\\",
+	);
+	pane.view.set_native_call(true);
+	pane.frame(json!([
+		["add", "dock", "s1", null, {"id":"dock","k":"col","c":[
+			{"id":"col","k":"col","p":{"role":"omp.editor","composerPart":"composer"},"c":[
+				{"id":"chips","k":"row","p":{"role":"omp.composer.chips","composerPart":"attachments"}},
+				{"id":"ed","k":"editor","p":{"text":"","cursor":0}},
+				{"id":"bar","k":"row","p":{"role":"omp.composer.bar","composerPart":"bar"},"c":[
+					{"id":"send","k":"kbd","p":{"role":"omp.composer.send","keys":["enter"],"title":"Send","actions":{"click":"submit"}}}
+				]}
+			]}
+		]}],
+		["focus", "ed"]
+	]));
+	pane.view.take();
+	pane
+}
+
+fn native_call_press(
+	pane: &mut Keyboard,
+	kind: stencil_ui::EventKind,
+	button: stencil_ui::PointerButton,
+	clicks: u32,
+) -> Vec<Output> {
+	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let mut event = stencil_ui::Event::new(kind, el);
+	event.button = button;
+	event.clicks = clicks;
+	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &event);
+	pane.sync();
+	pane.view.take()
+}
+
+fn native_call_mouse(pane: &mut Keyboard) -> Vec<Output> {
+	native_call_press(pane, stencil_ui::EventKind::Click, stencil_ui::PointerButton::Primary, 1)
+}
+
+fn native_call_assert_submit(output: &[Output]) {
+	assert!(!output.iter().any(|out| matches!(out, Output::Call)), "{output:?}");
+	assert!(
+		output.iter().any(|out| matches!(out, Output::Event(ev)
+		if ev["ev"] == "action" && ev["id"] == "send" && ev["act"] == "submit")),
+		"{output:?}"
+	);
+}
+
+#[test]
+fn native_call_only_left_mouse_click_replaces_empty_send() {
+	let mut pane = native_call_composer();
+	assert_eq!(native_call_mouse(&mut pane), [Output::Call]);
+	for (kind, button, clicks) in [
+		(stencil_ui::EventKind::KeyDown, stencil_ui::PointerButton::Primary, 0),
+		(stencil_ui::EventKind::Click, stencil_ui::PointerButton::Primary, 0),
+		(stencil_ui::EventKind::Click, stencil_ui::PointerButton::Secondary, 1),
+		(stencil_ui::EventKind::Click, stencil_ui::PointerButton::Auxiliary, 1),
+	] {
+		native_call_assert_submit(&native_call_press(&mut pane, kind, button, clicks));
+	}
+	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let mut touch = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
+	touch.clicks = 1;
+	touch.pointer.kind = stencil_ui::PointerType::Touch;
+	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &touch);
+	pane.sync();
+	native_call_assert_submit(&pane.view.take());
+
+	pane.ui.click(el);
+	pane.sync();
+	native_call_assert_submit(&pane.view.take());
+
+	pane.view.set_native_call(false);
+	native_call_assert_submit(&native_call_mouse(&mut pane));
+}
+
+#[test]
+fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
+	for text in ["draft", " ", "\n"] {
+		let mut pane = native_call_composer();
+		pane.frame(json!([["set", "ed", {"text":text,"cursor":0}]]));
+		pane.view.take();
+		native_call_assert_submit(&native_call_mouse(&mut pane));
+	}
+	for elapsed in [0.0, 10_000.0] {
+		let mut pane = native_call_composer();
+		pane.view.sent(&mut pane.ui, EditSent::Text("pending"));
+		pane.ui.now += elapsed;
+		native_call_assert_submit(&native_call_mouse(&mut pane));
+
+		// Plain keys normally go straight to OMP. When it asks for typeahead,
+		// the editor holds them locally until the next frame releases them.
+		let mut pane = native_call_composer();
+		pane.frame(json!([["set","ed",{"typeahead":true}]]));
+		pane
+			.view
+			.edit(&mut pane.ui, EditOp::Insert("local draft"))
+			.expect("the editor keeps typeahead");
+		pane.view.take();
+		pane.ui.now += elapsed;
+		native_call_assert_submit(&native_call_mouse(&mut pane));
+	}
+}
+
+#[test]
+fn native_call_preserves_attachments_busy_stop_and_other_editors() {
+	for ops in [
+		json!([["add","file","chips",null,{"id":"file","k":"card","p":{"role":"omp.composer.chip","kind":"image","title":"Photo"}}]]),
+		json!([["add","stop","bar",null,{"id":"stop","k":"kbd","p":{"role":"omp.composer.stop","keys":["escape"],"actions":{"click":"stop"}}}]]),
+		json!([["add","working","dock",null,{"id":"working","k":"icon","p":{"role":"omp.working.stop","name":"stop","actions":{"click":"stop"}}}]]),
+		json!([["set","send",{"busy":true}]]),
+		json!([["set","send",{"disabled":true}]]),
+		json!([["set","col",{"role":"omp.editor.ask"}]]),
+		json!([["set","col",{"role":"omp.editor.bash"}]]),
+		json!([["set","col",{"role":"omp.editor.python"}]]),
+		json!([["set","send",{"role":"omp.composer.stop"}]]),
+	] {
+		let mut pane = native_call_composer();
+		pane.frame(ops);
+		pane.view.take();
+		native_call_assert_submit(&native_call_mouse(&mut pane));
+	}
+}
+
+#[test]
+fn native_call_rechecks_the_document_after_click_before_launching() {
+	let mut pane = native_call_composer();
+	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let mut event = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
+	event.clicks = 1;
+	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &event);
+	pane.frame(json!([["set","ed",{"text":"arrived after click","cursor":0}]]));
+	native_call_assert_submit(&pane.view.take());
+}
+
+#[test]
+fn native_call_never_replaces_offline_sleeping_or_other_program_actions() {
+	let mut pane = native_call_composer();
+	pane.view.set_offline(true, pane.ui.now);
+	native_call_assert_submit(&native_call_mouse(&mut pane));
+
+	let mut pane = native_call_composer();
+	assert!(pane.screen.hibernate_live_surfaces());
+	pane.sync();
+	pane.view.take();
+	native_call_assert_submit(&native_call_mouse(&mut pane));
+
+	let mut pane = native_call_composer();
+	pane.screen.feed(
+		b"\x1b_tsp;q;{\"q\":\"hello\",\"v\":[1],\"app\":\"hermes\",\"features\":[\"edit\"]}\x1b\\",
+	);
+	pane.sync();
+	pane.view.take();
+	native_call_assert_submit(&native_call_mouse(&mut pane));
+}
+
+#[test]
+fn native_call_tooltip_tracks_eligibility() {
+	let mut pane = native_call_composer();
+	let send = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	assert_eq!(
+		pane
+			.ui
+			.attr(send, "title")
+			.and_then(|a| a.text())
+			.as_deref(),
+		Some("Start Style call")
+	);
+	pane.frame(json!([["set","ed",{"text":"draft","cursor":0}]]));
+	assert_eq!(
+		pane
+			.ui
+			.attr(send, "title")
+			.and_then(|a| a.text())
+			.as_deref(),
+		Some("Send")
+	);
+	assert!(pane.ui.attr(send, "aria-description").is_none());
+	pane.frame(json!([["set","ed",{"text":"","cursor":0}]]));
+	pane.view.set_native_call(false);
+	pane.sync();
+	assert_eq!(
+		pane
+			.ui
+			.attr(send, "title")
+			.and_then(|a| a.text())
+			.as_deref(),
+		Some("Send")
+	);
+	assert!(pane.ui.attr(send, "aria-description").is_none());
+}
+
 #[test]
 fn keyboard_lists_follow_kind_replacement_removal_and_remount() {
 	let mut pane = Keyboard::new();

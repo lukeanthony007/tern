@@ -98,7 +98,7 @@ use tern_surface::{
 	view::DoubleLeft,
 };
 
-use super::{Tern, fixture::Fixture, lightbox, menus, runs, surface_media};
+use super::{Tern, fixture::Fixture, lightbox, menus, native_call, runs, surface_media};
 #[cfg(native)]
 use crate::session::Pane;
 use crate::{
@@ -561,6 +561,11 @@ pub enum Ask {
 		pane:   u64,
 		/// The composer's + button, which the menu opens from.
 		anchor: NodeId,
+	},
+	/// Start Style's call for the locally hosted pane.
+	Call {
+		/// The pane.
+		pane: u64,
 	},
 	/// Edit pane `pane`'s composer draft in the draft editor (its expand
 	/// button, [`super::draft`]).
@@ -1143,6 +1148,12 @@ impl Views {
 				m.view.pace_hidden(why == Hidden::Warm);
 			}
 			m.view.set_offline(offline, ui.now);
+			m.view.set_native_call(
+				!cover
+					&& surface.mode() == SurfaceMode::Inline
+					&& Some(key) == surfaces.live_id()
+					&& native_call::available(pane.id),
+			);
 			if switching && Some(key) == tail && surface.chat() {
 				m.view.switch_chat(ui, surface);
 			}
@@ -1457,6 +1468,10 @@ impl Views {
 					Output::Compose => asks.push(Ask::Compose { pane }),
 					Output::Attach { anchor } => asks.push(Ask::Attach { pane, anchor }),
 					Output::EditDraft => asks.push(Ask::EditDraft { pane }),
+					Output::Call if !stale && !handing_over && !hibernated && open && !block => {
+						asks.push(Ask::Call { pane });
+					},
+					Output::Call => {},
 					Output::Pasted { text, card } => {
 						let card = card.and_then(|id| {
 							let sf = term
@@ -3338,6 +3353,7 @@ pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 			},
 			Ask::FieldMenu { pane, x, y } => menus::field_menu(app, pane, x, y),
 			Ask::Attach { pane, anchor } => super::attach::menu(app, pane, anchor),
+			Ask::Call { pane } => native_call::start(app, pane),
 			Ask::EditDraft { pane } => {
 				super::draft::open(app, pane);
 			},

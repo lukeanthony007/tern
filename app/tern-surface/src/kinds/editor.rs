@@ -2258,6 +2258,19 @@ pub fn content_with_decor(ui: &Document, m: &Mounted) -> Option<(String, usize, 
 	Some((text.to_owned(), cursor, decor))
 }
 
+/// Whether the editor is known to be empty, including locally predicted edits.
+/// Pending raw keystrokes or an active composition are not known-empty input.
+pub(crate) fn empty(ui: &Document, m: &Mounted) -> bool {
+	editable(ui, m).is_some_and(|(text, _)| text.is_empty())
+		&& m.get::<Ed>().is_some_and(|ed| {
+			ed.preedit.is_none()
+				&& ed
+					.predict
+					.newest()
+					.is_none_or(|pending| pending.text.is_empty())
+		})
+}
+
 /// Whether editor `m` has [`content`] now, without copying its text.
 pub fn has_content(ui: &Document, m: &Mounted) -> bool {
 	editable(ui, m).is_some()
