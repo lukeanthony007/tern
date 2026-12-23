@@ -4546,6 +4546,10 @@ pub fn focus_grid(app: &mut Tern) {
 	if held_elsewhere {
 		return;
 	}
+	#[cfg(native)]
+	if super::surfaces::focus_workspace(app) {
+		return;
+	}
 	// A crashed page filling the pane takes the keys for its runner, whatever
 	// block it covers; one in the transcript keeps them once clicked.
 	if let Some(view) = app.stage.crash_page(id) {

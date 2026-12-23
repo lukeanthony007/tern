@@ -13,6 +13,9 @@ use stencil_ui::{Document, EventKind, Key, NodeId, PointerButton, Zoom, css::Len
 #[derive(Clone, Copy)]
 pub(super) struct Resized(pub u16);
 
+/// A workspace tile can have a different reset width from its dock.
+pub(super) struct ResetWidth(pub u16);
+
 /// The one grip the pointer holds, on the document root.
 struct Drag {
 	grip:      NodeId,
@@ -185,6 +188,7 @@ pub(super) fn mount(
 	let reset = name.clone();
 	doc.on_event(grip, EventKind::DblClick, move |doc, ev| {
 		ev.stop();
+		let default = doc.state::<ResetWidth>(rail).map_or(default, |w| w.0);
 		set(doc, grip, &reset, f32::from(default));
 		doc.emit(rail, Resized(default));
 	});
@@ -194,7 +198,7 @@ pub(super) fn mount(
 		let next = match ev.key.as_ref() {
 			Some(Key::Left) => width - direction * 12.0,
 			Some(Key::Right) => width + direction * 12.0,
-			Some(Key::Home) => f32::from(default),
+			Some(Key::Home) => f32::from(doc.state::<ResetWidth>(rail).map_or(default, |w| w.0)),
 			_ => return,
 		};
 		ev.stop();

@@ -35,6 +35,11 @@ pub(super) fn plan(app: &Tern) -> Option<&[Surface]> {
 	(super::shell::layout(app) == Some(Layout::Tiles)).then_some(plan)
 }
 
+#[cfg(native)]
+pub(super) fn focus_workspace(app: &mut Tern) -> bool {
+	desktop::focus_workspace(app)
+}
+
 pub(super) fn tabs(plan: &[Surface]) -> Option<Edge> {
 	plan.iter().find_map(|s| match s {
 		Surface::Desktop { .. } => Some(Edge::Top),
@@ -356,6 +361,69 @@ mod tests {
 			"left":{"width":201,"window":true,"visible":true,"active":"tabs","views":["tabs","sessions"]},
 			"right":{"width":215,"window":false,"visible":true,"active":"agents","views":["agents","inbox"]}
 		}}])
+	}
+
+	#[test]
+	fn workspace_placements_reserve_only_tiled_space_and_preserve_focus() {
+		let mut spec = desktop_spec();
+		spec[0]["frame"]["left"]["placement"] = "tile".into();
+		spec[0]["frame"]["left"]["tileWidth"] = 360.into();
+		spec[0]["frame"]["right"]["placement"] = "float".into();
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(spec.clone()).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		let focus = app.session.focus_id();
+		app.ui.set_viewport(1200.0, 800.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let panel = app.ui.rect(app.regions.panel).raw();
+		let tile = app.ui.query_all(".ws-tile").unwrap()[0];
+		let float = app.ui.query_all(".ws-float").unwrap()[0];
+		let rect = app.ui.rect(tile).raw();
+		assert_eq!((rect.x, rect.w), (12.0, 360.0));
+		assert_eq!((panel.x, panel.w), (378.0, 822.0));
+		let overlay = app.ui.rect(float).raw();
+		assert!(overlay.x >= panel.x && overlay.x + overlay.w <= 1200.0 && overlay.h < panel.h);
+		assert_eq!(app.session.focus_id(), focus);
+		spec[0]["frame"]["right"]["placement"] = "full".into();
+		spec[0]["frame"]["left"]["placement"] = "full".into();
+		assert!(
+			crate::settings::surfaces::read(spec.clone())
+				.unwrap()
+				.is_none()
+		);
+		spec[0]["frame"]["right"]["placement"] = "sidebar".into();
+		spec[0]["frame"]["left"]["visible"] = false.into();
+		assert!(crate::settings::surfaces::read(spec).unwrap().is_none());
+	}
+
+	#[test]
+	fn a_full_view_keeps_typing_out_of_the_covered_terminal() {
+		let mut spec = desktop_spec();
+		spec[0]["frame"]["right"]["placement"] = "full".into();
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(spec).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1200.0, 800.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let full = app.ui.query_all(".ws-full").unwrap()[0];
+		super::super::stage::focus_grid(&mut app);
+		assert!(app.ui.focused_within(full).is_some());
+		assert_eq!(app.ui.rect(app.regions.panel).raw().w, 0.0);
+		let toggle = app.ui.query_all(".ws-trailing .mirror").unwrap()[0];
+		app.ui.click(toggle);
+		app.drain_deferred();
+		app.render();
+		app.ui.update(2000.0);
+		assert!(app.ui.rect(app.regions.panel).raw().w > 900.0);
+		assert!(app.ui.query_all(".ws-full").unwrap().is_empty());
 	}
 
 	#[test]

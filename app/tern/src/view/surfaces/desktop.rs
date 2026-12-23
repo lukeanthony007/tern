@@ -3,7 +3,10 @@
 mod agents;
 mod explorer;
 #[cfg(desktop)]
+mod launch;
+#[cfg(desktop)]
 mod panel;
+mod placement;
 
 use std::{fmt::Write as _, rc::Rc};
 
@@ -18,7 +21,7 @@ use super::{
 };
 use crate::{
 	settings::surfaces::{
-		Axis, Block, Desktop, Item, Panel, PanelBody, Sidebar, Surface, Tool, View,
+		Axis, Block, Desktop, Item, Panel, PanelBody, Placement, Sidebar, Surface, Tool, View,
 	},
 	view::{
 		self, Tern,
@@ -66,14 +69,39 @@ impl View {
 }
 
 struct Side {
-	host:    NodeId,
-	content: NodeId,
-	config:  Sidebar,
-	mounted: Option<(View, NodeId)>,
-	panels:  Rc<[Panel]>,
+	width_var: Rc<str>,
+	host:      NodeId,
+	content:   NodeId,
+	config:    Sidebar,
+	mounted:   Option<(View, NodeId)>,
+	panels:    Rc<[Panel]>,
 }
 struct Sides([Side; 2]);
 struct DesktopRoot(NodeId);
+
+impl Sides {
+	fn full_host(&self) -> Option<NodeId> {
+		self
+			.0
+			.iter()
+			.find(|side| side.config.placement == Placement::Full)
+			.map(|side| side.host)
+	}
+}
+
+/// A covered session keeps its focused pane, but it must not receive text.
+pub(super) fn focus_workspace(app: &mut Tern) -> bool {
+	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+		return false;
+	};
+	let Some(host) = app.ui.state::<Sides>(root).and_then(Sides::full_host) else {
+		return false;
+	};
+	if app.ui.focused_within(host).is_none() {
+		app.ui.focus(host);
+	}
+	true
+}
 
 fn show_changes(app: &mut Tern) -> bool {
 	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
@@ -90,13 +118,13 @@ fn set_files_open(app: &mut Tern, open: bool) {
 	if open {
 		select(app, root, View::Explorer);
 	} else if let Some(mut sides) = app.ui.take_state::<Sides>(root) {
-		if let Some(side) = sides
+		if let Some(i) = sides
 			.0
-			.iter_mut()
-			.find(|side| side.config.active == View::Explorer)
+			.iter()
+			.position(|s| s.config.active == View::Explorer)
 		{
-			side.config.visible = false;
-			reveal(&mut app.ui, side, false);
+			sides.0[i].config.visible = false;
+			show(app, root, i, &mut sides.0[i]);
 		}
 		save(app, root, sides);
 	}
@@ -142,13 +170,18 @@ fn reveal(doc: &mut Document, side: &Side, visible: bool) {
 fn save(app: &mut Tern, root: NodeId, sides: Sides) {
 	let [a, b] = &sides.0;
 	let desired = [&a.config, &b.config];
-	if let Some([Surface::Desktop { frame }]) = app.session.settings.surfaces.as_deref_mut()
-		&& desired
-			!= frame
-				.saved
-				.as_ref()
-				.map_or([&frame.left, &frame.right], |s| [&s[0], &s[1]])
-	{
+	let mut uncovered = false;
+	if let Some([Surface::Desktop { frame }]) = app.session.settings.surfaces.as_deref_mut() {
+		let previous = frame
+			.saved
+			.as_ref()
+			.map_or([&frame.left, &frame.right], |s| [&s[0], &s[1]]);
+		if desired == previous {
+			app.ui.set_state(root, sides);
+			return;
+		}
+		uncovered =
+			sides.full_host().is_none() && previous.iter().any(|s| s.placement == Placement::Full);
 		frame.saved = (desired != [&frame.left, &frame.right]).then(|| desired.map(|s| s.clone()));
 		let html = app.ui.root();
 		if let Some(mounted) = app.ui.state_mut::<Mounted>(html)
@@ -159,12 +192,19 @@ fn save(app: &mut Tern, root: NodeId, sides: Sides) {
 		app.session.save_settings();
 	}
 	app.ui.set_state(root, sides);
+	if uncovered {
+		view::stage::focus_grid(app);
+	}
 }
 
 fn toggle(app: &mut Tern, root: NodeId, i: usize) {
 	let Some(mut sides) = app.ui.take_state::<Sides>(root) else {
 		return;
 	};
+	if placement::leave_full(app, &mut sides, 1 - i) && sides.0[i].config.visible {
+		save(app, root, sides);
+		return;
+	}
 	let side = &mut sides.0[i];
 	side.config.visible = !side.config.visible;
 	show(app, root, i, side);
@@ -175,12 +215,9 @@ fn select(app: &mut Tern, root: NodeId, view: View) {
 	let Some(mut sides) = app.ui.take_state::<Sides>(root) else {
 		return;
 	};
-	if let Some((i, side)) = sides
-		.0
-		.iter_mut()
-		.enumerate()
-		.find(|(_, s)| s.config.views.contains(&view))
-	{
+	if let Some(i) = sides.0.iter().position(|s| s.config.views.contains(&view)) {
+		placement::leave_full(app, &mut sides, 1 - i);
+		let side = &mut sides.0[i];
 		side.config.visible = true;
 		side.config.active = view;
 		show(app, root, i, side);
@@ -192,6 +229,7 @@ fn move_view(app: &mut Tern, root: NodeId, i: usize) {
 	let Some(mut sides) = app.ui.take_state::<Sides>(root) else {
 		return;
 	};
+	placement::leave_full(app, &mut sides, i);
 	// Detach both singleton bodies before either can be adopted by the
 	// other edge. Moving the last view exchanges the two active views.
 	for side in &mut sides.0 {
@@ -247,6 +285,24 @@ fn menu(app: &mut Tern, root: NodeId, i: usize, from: NodeId) {
 				})
 		})
 		.collect();
+	items.push(placement::menu(root, i, side.placement));
+	#[cfg(desktop)]
+	{
+		let panel = sides.0[i].panels.iter().find_map(|p| match &p.children {
+			PanelBody::Block([Block::Panel { id }]) if matches!(&side.active, View::Panel(key) if key == &p.id) => Some(id.as_str()),
+			_ => None,
+		});
+		if let Some(id) = panel {
+			let options = launch::items(app, Some(id));
+			if !options.is_empty() {
+				items.push(MenuItem::submenu("Open as block", options));
+			}
+		}
+		let options = launch::items(app, None);
+		if !options.is_empty() {
+			items.push(MenuItem::submenu("New block", options));
+		}
+	}
 	let action = if side.views.len() == 1 {
 		"Swap active views"
 	} else if i == 0 {
@@ -277,10 +333,11 @@ fn detach(app: &mut Tern, side: &mut Side) {
 
 #[cfg(desktop)]
 pub(super) fn tick(app: &mut Tern) {
-	let Some(DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
 		return;
 	};
-	let Some(sides) = app.ui.state::<Sides>(*root) else {
+	placement::follow(app, root);
+	let Some(sides) = app.ui.state::<Sides>(root) else {
 		return;
 	};
 	let bodies = sides.0.each_ref().map(|s| match s.mounted.as_ref()? {
@@ -305,6 +362,9 @@ pub(super) fn unmount(app: &mut Tern) {
 }
 
 fn show(app: &mut Tern, root: NodeId, i: usize, side: &mut Side) {
+	if !side.config.visible && side.config.placement == Placement::Full {
+		placement::apply(app, side, Placement::Sidebar);
+	}
 	reveal(&mut app.ui, side, side.config.visible);
 	if side
 		.mounted
@@ -436,22 +496,28 @@ pub(super) fn mount(
 		let host = node(&mut app.ui, body, &format!("su-container ws-side ws-{edge}"));
 		app.ui.toggle_class(host, "window", config.window);
 		let content = node(&mut app.ui, host, "ws-content");
-		let mut side =
-			Side { host, content, config: config.clone(), mounted: None, panels: panels.clone() };
-		show(app, root, i, &mut side);
 		let var: Rc<str> = format!("--ws-{edge}-width").into();
+		let mut side = Side {
+			host,
+			content,
+			config: config.clone(),
+			mounted: None,
+			panels: panels.clone(),
+			width_var: var.clone(),
+		};
 		rail::mount(&mut app.ui, host, var.clone(), config.width, base.width, i == 1);
-		if base.width != config.width {
-			let html = app.ui.root();
-			app.ui
-				.style(html)
-				.var(&var, stencil_ui::css::Length::Px(f32::from(config.width)));
-		}
+		placement::install(app, &mut side, root, i, base);
+		show(app, root, i, &mut side);
 		app.ui
 			.on_action::<rail::Resized>(host, move |doc, &rail::Resized(width)| {
 				view::defer(doc, move |app| {
 					if let Some(mut sides) = app.ui.take_state::<Sides>(root) {
-						sides.0[i].config.width = width;
+						let config = &mut sides.0[i].config;
+						if config.placement == Placement::Sidebar {
+							config.width = width;
+						} else {
+							config.tile_width = Some(width);
+						}
 						save(app, root, sides);
 					}
 				});

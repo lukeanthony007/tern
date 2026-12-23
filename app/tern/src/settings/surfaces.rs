@@ -210,20 +210,48 @@ pub enum Block {
 	},
 }
 
+/// Where a column presents its selected view. Its content stays mounted
+/// while changing placement, including an active plugin or file tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+	/// Reserve space alongside the title row.
+	#[default]
+	Sidebar,
+	/// Reserve workspace space independently of the sidebar width.
+	Tile,
+	/// Overlay the session without resizing it.
+	Float,
+	/// Occupy the workspace until returned to the edge.
+	Full,
+}
+
+impl Placement {
+	fn is_sidebar(&self) -> bool {
+		*self == Self::Sidebar
+	}
+}
+
 /// One edge of the desktop, including the views assigned to it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sidebar {
+	/// Presentation of the selected content.
+	#[serde(default, skip_serializing_if = "Placement::is_sidebar")]
+	pub placement:  Placement,
+	/// Last workspace width, independent of the docked width.
+	#[serde(default, rename = "tileWidth", skip_serializing_if = "Option::is_none")]
+	pub tile_width: Option<u16>,
 	/// Width in logical pixels.
-	pub width:   u16,
+	pub width:      u16,
 	/// Span the full window instead of starting below the tab row.
-	pub window:  bool,
+	pub window:     bool,
 	/// Reserve space in the frame.
-	pub visible: bool,
+	pub visible:    bool,
 	/// The selected view, even while hidden.
-	pub active:  View,
+	pub active:     View,
 	/// View menu in display order.
-	pub views:   Vec<View>,
+	pub views:      Vec<View>,
 }
 
 /// Trailing title row controls.
@@ -287,9 +315,16 @@ impl Desktop {
 			left: &'a Sidebar,
 			right: &'a Sidebar,
 		) -> Option<stencil_hash::HashSet<&'a View>> {
+			if left.placement == Placement::Full && right.placement == Placement::Full {
+				return None;
+			}
 			let mut seen = stencil_hash::HashSet::default();
 			for side in [left, right] {
-				if !(128..=480).contains(&side.width) || !side.views.contains(&side.active) {
+				if !(128..=480).contains(&side.width)
+					|| side.tile_width.is_some_and(|w| !(128..=480).contains(&w))
+					|| (side.placement == Placement::Full && !side.visible)
+					|| !side.views.contains(&side.active)
+				{
 					return None;
 				}
 				for view in &side.views {
