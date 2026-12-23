@@ -13,6 +13,38 @@ use parking_lot::Mutex;
 use super::{global::Linked, *};
 use crate::omp::version_in;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_composed_profile_follows_only_the_stock_omp_executable() {
+	let lookup = |key: &str| match key {
+		"HOME" => Some("/home/user".into()),
+		"XDG_DATA_HOME" => Some("/user-data".into()),
+		crate::settings::CONFIG_DIR_ENV => Some("/private-profile".into()),
+		"TERN_OMP_OWNER" => Some("stock".into()),
+		_ => None,
+	};
+	let env = Env::new(&lookup);
+	assert_eq!(Root::command_root_in(&OMP, env).unwrap().dir(), Path::new("/user-data/tern/omp"));
+	assert_eq!(Root::locate_in(&OMP, env).unwrap().dir(), Path::new("/private-profile/omp"));
+	assert_eq!(
+		Root::command_root_in(&OVNFS, env).unwrap().dir(),
+		Path::new("/private-profile/ovnfs")
+	);
+	let independent = |key: &str| {
+		if key == "TERN_OMP_OWNER" {
+			None
+		} else {
+			lookup(key)
+		}
+	};
+	assert_eq!(
+		Root::command_root_in(&OMP, Env::new(&independent))
+			.unwrap()
+			.dir(),
+		Path::new("/private-profile/omp")
+	);
+}
+
 /// What each path of a [`Stub`] answers: a status and a body.
 type Routes = Arc<Mutex<HashMap<String, (u16, Vec<u8>)>>>;
 

@@ -88,8 +88,9 @@ fn seen<'a>(app: &'a Tern, tool: &Tool) -> &'a View {
 
 /// A desktop window's launch: the managers may run once it can be woken.
 pub fn launch(app: &mut Tern) {
-	for view in &mut app.desktop.managed.0 {
-		view.applies = true;
+	let stock = crate::managed::follows_stock_omp(stencil_os::user::Env::current());
+	for tool in TOOLS {
+		side(app, tool).applies = !(stock && tool == &crate::managed::OMP);
 	}
 }
 

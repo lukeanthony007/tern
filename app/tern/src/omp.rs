@@ -36,7 +36,7 @@ pub fn version_in(out: &[u8]) -> Option<String> {
 /// neither. Tern's needs no `PATH` entry, which a running Tern on Windows
 /// only sees after a restart, nor a link in the user's shells.
 pub fn command() -> Option<std::process::Command> {
-	match Root::locate(&OMP)
+	match Root::command_root(&OMP)
 		.map(|root| root.current().to_path_buf())
 		.filter(|omp| omp.is_file())
 	{

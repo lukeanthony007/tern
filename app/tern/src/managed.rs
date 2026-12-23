@@ -298,7 +298,34 @@ pub struct Root {
 	current: PathBuf,
 }
 
+/// Style keeps its session profile private but leaves OMP installation,
+/// first-run offers and updates to the machine's regular Tern window.
+pub(crate) fn follows_stock_omp(env: Env<'_>) -> bool {
+	env.var("TERN_OMP_OWNER")
+		.is_some_and(|value| value == "stock")
+}
+
 impl Root {
+	/// Resolve the executable only. Never give a profile's installer write
+	/// access to another profile's manager.
+	pub(crate) fn command_root(tool: &'static Tool) -> Option<Self> {
+		Self::command_root_in(tool, Env::current())
+	}
+
+	fn command_root_in(tool: &'static Tool, env: Env<'_>) -> Option<Self> {
+		if tool == &OMP && follows_stock_omp(env) {
+			let stock = |key: &str| {
+				if key == crate::settings::CONFIG_DIR_ENV {
+					None
+				} else {
+					env.var(key)
+				}
+			};
+			return Self::locate_in(tool, Env::new(&stock));
+		}
+		Self::locate_in(tool, env)
+	}
+
 	/// This user's for `tool`: the tool's name (`omp`) in the settings
 	/// folder when `TERN_CONFIG_DIR` relocates it, else in Tern's state
 	/// folder (`~/Library/Application Support/Tern`, `%LOCALAPPDATA%\Tern`),
@@ -1698,7 +1725,7 @@ pub fn pane_path(env: &mut Vec<(String, String)>, base: Option<&[(String, String
 	let mut bins: Vec<PathBuf> = TOOLS
 		.iter()
 		.filter(|tool| tool.command().is_some())
-		.filter_map(|tool| Root::locate(tool))
+		.filter_map(|tool| Root::command_root(tool))
 		.filter(|root| root.current().is_file())
 		.map(|root| root.bin())
 		.collect();
