@@ -36,15 +36,40 @@ html.lay-tiles.tn-desktop {
 			scroll-padding-bottom: 0;
 		}
 		.ft-head {
+			--ft-hb: var(--ws-btn);
+			--ft-hg: 4px;
+			--ft-hx: var(--ws-bar);
+			--ft-he: var(--ws-bar);
+			--ft-ic: var(--ws-icon);
+			--ft-gap: 6px;
 			--ft-kept: 0;
+			height: var(--ws-h);
 			&.pinned {
 				--ft-kept: 1;
 			}
 		}
-		.ws-files-menu {
-			flex: none;
-			opacity: 1;
-			scale: 1;
+		/* One view button, matching the other sidebar's icon, label and chevron. */
+		.ft-title {
+			padding: 0 6px;
+			border-radius: var(--r-ctl);
+			color: var(--t1);
+		}
+		.ft-gl {
+			color: inherit;
+		}
+		.ft-name {
+			height: 100%;
+			align-content: center;
+			align-items: center;
+			font: inherit;
+		}
+		.ft-tc {
+			margin-left: 0;
+			color: inherit;
+			.ico {
+				width: 11px;
+				height: 11px;
+			}
 		}
 	}
 	.ws-explorer {

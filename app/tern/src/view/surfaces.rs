@@ -624,6 +624,44 @@ mod tests {
 	}
 
 	#[test]
+	fn explorer_header_opens_the_sidebar_menu_from_its_icon_label_and_chevron() {
+		for target in [".ft-gl", ".ft-name", ".ft-tc"] {
+			let mut spec = desktop_spec();
+			spec[0]["frame"]["left"]["active"] = "explorer".into();
+			spec[0]["frame"]["left"]["views"][0] = "explorer".into();
+			let settings = Settings {
+				layout: Layout::Tiles,
+				surfaces: crate::settings::surfaces::read(spec).unwrap(),
+				..Settings::default()
+			};
+			let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+			app.ui.set_viewport(1200.0, 700.0, 1.0);
+			app.render();
+			app.ui.update(1000.0);
+			assert!(app.ui.query_all(".ft-title[disabled]").unwrap().is_empty());
+			let target = app.ui.query_all(target).unwrap()[0];
+			app.ui.click(target);
+			app.drain_deferred();
+			app.render();
+			app.ui.update(2000.0);
+			let sessions = app
+				.ui
+				.query_all(".pop .mi")
+				.unwrap()
+				.into_iter()
+				.find(|&node| app.ui.text_content(node) == "Sessions")
+				.expect("every part of the header opens the sidebar view menu");
+			assert!(app.ui.query_all(".ft-views.open").unwrap().is_empty());
+			app.ui.click(sessions);
+			app.drain_deferred();
+			app.render();
+			app.ui.update(3000.0);
+			let view = app.ui.query_all(".ws-left .ws-view").unwrap()[0];
+			assert_eq!(app.ui.text_content(view), "Sessions");
+		}
+	}
+
+	#[test]
 	fn desktop_mounts_mixed_controls_and_releases_docked_notifications_on_fold() {
 		let mut spec = desktop_spec();
 		let frame = &mut spec[0]["frame"];

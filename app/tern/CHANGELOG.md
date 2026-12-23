@@ -26,7 +26,7 @@ versions (`src/changelog.rs`).
 - **Linux shortcuts**: Style desktops group under their own launcher. Reopening a desktop returns to its window instead of opening a blank terminal.
 - **Read aloud**: click the speaker under a chat reply to hear it locally. The player opens at the top right of that pane. Drag it to dock against the nearest edge or expand it to skip, seek or change speed. Playing another pane pauses the first.
 - **Chat history**: navigate prompts from the right edge of each chat and expand related tool calls inside a work group. Style desktops keep older turns visible across OMP context compaction.
-- **Desktop frame**: keep files and grouped agents under matching sidebar headers and resize either side smoothly. Explorer folder headers omit the host badge. Glass uses the same opacity as the standard Tiles layout.
+- **Desktop frame**: keep files and grouped agents under matching sidebar headers and resize either side smoothly. Explorer folder headers match the other sidebar titles without a host badge. Glass uses the same opacity as the standard Tiles layout.
 - **Interface zoom**: on PC, Ctrl+plus or Ctrl+minus resizes only the frame, not block contents. Ctrl+= works too; Ctrl+Alt+Shift+0 resets it.
 - **Block zoom**: Ctrl+scroll over a desktop block to resize its contents independently; on PC, Ctrl+Alt+Shift+plus/minus also works. Each block remembers its size.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
