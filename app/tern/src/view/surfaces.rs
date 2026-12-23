@@ -380,7 +380,12 @@ mod tests {
 		app.render();
 		app.ui.update(1000.0);
 		let frame = app.session.settings.ui_size();
-		let center = |id| app.ui.rect(app.stage.pane_root(id).unwrap()).raw().center();
+		let center = |id| {
+			app.ui
+				.rect_now(app.stage.pane_root(id).unwrap())
+				.raw()
+				.center()
+		};
 		let other = center(left);
 		let pane = center(selected);
 		let mut check = |event, expected| {
@@ -503,7 +508,7 @@ mod tests {
 	}
 
 	#[test]
-	fn wheel_notches_zoom_the_block_under_the_pointer_without_focusing_it() {
+	fn wheel_notches_zoom_the_selected_split_even_with_pinch_disabled() {
 		use stencil_ui::{InputEvent, ScrollPhase};
 		let settings = Settings {
 			layout: Layout::Tiles,
@@ -528,14 +533,14 @@ mod tests {
 				phase: ScrollPhase::None,
 			});
 			app.drain_deferred();
-			assert_eq!(app.session.pane(left).unwrap().content_percent(), expected);
-			assert_eq!(app.session.pane(right).unwrap().content_percent(), 100);
+			assert_eq!(app.session.pane(left).unwrap().content_percent(), 100);
+			assert_eq!(app.session.pane(right).unwrap().content_percent(), expected);
 			assert_eq!(app.session.focus_id(), Some(right));
 		}
 	}
 
 	#[test]
-	fn zooming_the_sidebar_keeps_the_terminal_and_agent_at_their_own_sizes() {
+	fn wheel_over_sidebar_steps_selected_block_from_its_saved_zoom() {
 		use stencil_ui::{InputEvent, ScrollPhase};
 
 		let settings = Settings {
@@ -560,10 +565,10 @@ mod tests {
 			phase: ScrollPhase::None,
 		});
 		app.drain_deferred();
-		assert_eq!(app.session.settings.ui_size(), 18);
+		assert_eq!(app.session.settings.ui_size(), 17);
 		assert_eq!(app.session.settings.block_ui_size(), 17);
 		assert_eq!(app.session.settings.font_size, 16);
-		assert_eq!(app.session.pane(id).unwrap().content_percent(), 125);
+		assert_eq!(app.session.pane(id).unwrap().content_percent(), 150);
 	}
 
 	#[test]

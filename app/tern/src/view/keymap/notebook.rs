@@ -302,11 +302,14 @@ pub enum Chord {
 	/// Larger notebook text.
 	#[key(
 		label = "files_carly.keymap_notebook.zoom_notebook_in",
-		keys = ["apple:cmd+=", "apple:shift+cmd+=", "pc:ctrl+shift+equal"],
+		keys = ["apple:cmd+=", "apple:shift+cmd+=", "pc:ctrl+alt+shift+equal"],
 	)]
 	ZoomIn,
 	/// Smaller notebook text.
-	#[key(label = "files_carly.keymap_notebook.zoom_notebook_out", keys = ["cmd+-"])]
+	#[key(
+		label = "files_carly.keymap_notebook.zoom_notebook_out",
+		keys = ["cmd+-", "pc:ctrl+alt+shift+minus"],
+	)]
 	ZoomOut,
 	/// The notebook text at the terminal's size.
 	#[key(

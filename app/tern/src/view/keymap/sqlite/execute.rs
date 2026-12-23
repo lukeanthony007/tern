@@ -82,13 +82,13 @@ pub enum Key {
 	/// Larger editor text.
 	#[key(
 		label = "files_carly.keymap_sqlite_execute.zoom_sql_editor_in",
-		keys = ["apple:cmd+=", "apple:shift+cmd+=", "pc:ctrl+shift+equal"],
+		keys = ["apple:cmd+=", "apple:shift+cmd+=", "pc:ctrl+alt+shift+equal"],
 	)]
 	ZoomIn,
 	/// Smaller editor text.
 	#[key(
 		label = "files_carly.keymap_sqlite_execute.zoom_sql_editor_out",
-		keys = ["cmd+-", "pc:ctrl+shift+minus"],
+		keys = ["cmd+-", "pc:ctrl+alt+shift+minus"],
 	)]
 	ZoomOut,
 	/// The editor text at its set size.

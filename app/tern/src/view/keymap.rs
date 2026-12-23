@@ -2132,7 +2132,7 @@ mod tests {
 		let cs = Modifiers { primary: true, shift: true, ..Modifiers::default() };
 		let pc = |press: KeyPress| first_on(Keyboard::Windows, &press);
 		// Turkish Q: Ctrl+Shift+3 types `^` (US ⇧6), Ctrl+Shift+4 `+` (US ⇧=),
-		// Ctrl+Shift+0 `=`; the font keys are where US `=` and `-` are.
+		// Ctrl+Shift+0 `=`; the frame size keys are where US `=` and `-` are.
 		assert_eq!(pc(press('^', cs, Code::Digit3, '3')), Some(Action::Tab(2)));
 		assert_eq!(pc(press('+', cs, Code::Digit4, '4')), Some(Action::Tab(3)));
 		assert_eq!(pc(press('=', cs, Code::Digit0, '0')), Some(Action::Tab(9)));
@@ -2260,11 +2260,12 @@ mod tests {
 				('-', false, Action::UiDown),
 				('_', true, Action::UiDown),
 			] {
-				assert_eq!(
-					pc(&map, Key::Char(key), shift, true, false, false),
-					Some(expected),
-					"{keyboard:?}: Ctrl+{key}"
-				);
+				let mods = Modifiers { primary: true, shift, ..Modifiers::default() };
+				let press = us_press(Key::Char(key), mods);
+				let actions = Shortcut::pressed(&press)
+					.map(|chord| map.get(&[chord]))
+					.find(|actions| !actions.is_empty());
+				assert_eq!(actions, Some([expected].as_slice()), "{keyboard:?}: Ctrl+{key}");
 			}
 			assert_eq!(pc(&map, Key::Char('+'), true, true, true, false), run(Command::FontUp));
 			assert_eq!(pc(&map, Key::Char('_'), true, true, true, false), run(Command::FontDown));
