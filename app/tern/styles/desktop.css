@@ -128,14 +128,22 @@
 			height: var(--ws-h);
 			align-items: center;
 			justify-content: space-between;
-			padding: 0 var(--ws-bar);
-			.ws-button { flex: none; }
-		}
-		.ws-view {
-			min-width: 0;
 			padding: 0 6px;
+			.ws-button { flex: none; width: 26px; height: 26px; }
+		}
+		/* Use the native Files title's proportions for every sidebar picker. */
+		.ws-header .ws-view {
+			min-width: 0;
+			height: 26px;
+			gap: 7px;
+			padding: 0 3px 0 6px;
+			border-radius: 6px;
+			font-size: 13px;
+			font-weight: 550;
 			color: var(--t1);
-			.ico:last-child { width: 11px; height: 11px; }
+			span { height: auto; }
+			.ico { width: 14px; height: 14px; color: var(--t3); }
+			.ico:last-child { width: 12px; height: 12px; margin-left: -3px; }
 		}
 		.ws-panel {
 			position: relative;
