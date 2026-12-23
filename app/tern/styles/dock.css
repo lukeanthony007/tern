@@ -79,7 +79,7 @@
 	#pal.tn-pal > .ck-top,
 	#pick:not(.anchored) > .ck-top,
 	#thm > .ck-top,
-	.tn-ib,
+	.tn-ib:not(.tn-ib-docked),
 	.tn-hp,
 	.wgc,
 	#wg-gallery,
@@ -149,7 +149,7 @@
 	#pal.tn-pal > .cmdk,
 	#pick:not(.anchored) > .cmdk,
 	#thm > .cmdk,
-	.tn-ib,
+	.tn-ib:not(.tn-ib-docked),
 	.tn-hp-back > .tn-hp.docked,
 	body > .pop.docked,
 	.tn-stage > .pf.sheet,
@@ -178,7 +178,7 @@
 	#pal.tn-pal > .ck-top .kbd,
 	#pick:not(.anchored) > .ck-top .kbd,
 	#thm > .ck-top .kbd,
-	.tn-ib .kbd,
+	.tn-ib:not(.tn-ib-docked) .kbd,
 	.tn-hp .kbd,
 	.wgc .kbd,
 	#wg-gallery .kbd,
@@ -541,7 +541,7 @@
 	#pal.tn-pal,
 	#pick:not(.anchored),
 	#thm,
-	.tn-ib,
+	.tn-ib:not(.tn-ib-docked),
 	.tn-hp-back > .tn-hp.docked,
 	body > .pop.docked,
 	.tn-stage > .pf.sheet {
@@ -550,7 +550,7 @@
 	#pal.tn-pal > .cmdk,
 	#pick:not(.anchored) > .cmdk,
 	#thm > .cmdk,
-	.tn-ib,
+	.tn-ib:not(.tn-ib-docked),
 	.tn-hp-back > .tn-hp.docked,
 	body > .pop.docked,
 	.tn-stage > .pf.sheet.on,
@@ -568,7 +568,7 @@
 	#pal.tn-pal.closing > .cmdk,
 	#pick.closing:not(.anchored) > .cmdk,
 	#thm.closing > .cmdk,
-	.tn-ib.closing,
+	.tn-ib:not(.tn-ib-docked).closing,
 	.tn-hp.docked.closing,
 	body > .pop.docked.closing:not(.blinking),
 	.tn-stage > .pf.sheet.leaving {
@@ -587,7 +587,7 @@
 	}
 	/* the inbox, host/account popover and menus the dock opened (dock.rs seat):
 	   on the dock, rounded as it is, growing out of it at their control */
-	.tn-ib,
+	.tn-ib:not(.tn-ib-docked),
 	.tn-hp-back > .tn-hp.docked,
 	body > .pop.docked {
 		-stencil-bridge-name: --dock;

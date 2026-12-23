@@ -544,6 +544,7 @@ impl Reaction for Git {
 		sync_watches(app, &active);
 		// Hidden inspectors keep linked worktrees and composer drafts.
 		let mut retained = sheet_roots(app, &mounted(app));
+		retained.extend(app.git.changes.retained.iter().cloned());
 		retained.extend(super::prefs::git::retained_root(app));
 		app.session.retain_repos(&retained);
 	}

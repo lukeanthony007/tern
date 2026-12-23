@@ -5,10 +5,6 @@
 //! list. A group's head folds it; a row goes to its pane (switching tab and
 //! session). Shells are not agents ([`Pane::is_agent`]).
 //!
-//! The Inbox variant lists only the agents that ask for a look: waiting,
-//! failed, finished or rang the bell out of sight ([`Mark::of`]), most
-//! pressing first.
-//!
 //! The rows follow screen output (a status or title change), so the model
 //! is compared before patching: an unchanged list patches nothing.
 
@@ -28,9 +24,8 @@ use crate::{
 	},
 };
 
-/// Mounts the list (and, outside the Inbox, the New session foot) into the
-/// sidebar's `.ws-body` `body`.
-pub(super) fn mount(app: &mut Tern, body: NodeId, inbox: bool) {
+/// Mounts the agent list and New workspace command.
+pub(super) fn mount(app: &mut Tern, body: NodeId) {
 	let list = components::node(&mut app.ui, body, "ws-ag-list");
 	app.ui.set_state(list, Folded::default());
 	app.ui.on_action::<Pick>(list, move |doc, pick| {
@@ -47,12 +42,10 @@ pub(super) fn mount(app: &mut Tern, body: NodeId, inbox: bool) {
 		}
 		true
 	});
-	reactive::install::<List>(&mut app.ui, list, inbox);
-	if !inbox {
-		let foot = components::node(&mut app.ui, body, "ws-ag-foot");
-		let host = components::node(&mut app.ui, foot, "su-command su-leaf");
-		actions::button(app, host, "new_session", Some("New workspace"));
-	}
+	reactive::install::<List>(&mut app.ui, list, ());
+	let foot = components::node(&mut app.ui, body, "ws-ag-foot");
+	let host = components::node(&mut app.ui, foot, "su-command su-leaf");
+	actions::button(app, host, "new_session", Some("New workspace"));
 }
 
 /// The folders whose groups are folded, by group key.
@@ -107,27 +100,22 @@ struct Shown(Vec<Group>);
 struct List;
 
 impl Reaction for List {
-	type Props = bool;
+	type Props = ();
 
 	const PHASE: Phase = Phase::Details;
 	const SCREENS: bool = true;
 
-	fn react(app: &mut Tern, host: NodeId, inbox: &bool, _: Change) {
-		let inbox = *inbox;
+	fn react(app: &mut Tern, host: NodeId, _: &(), _: Change) {
 		let groups = {
 			let folded = app.ui.state::<Folded>(host).map(|f| &f.0);
-			groups(&app.session, inbox, folded)
+			groups(&app.session, folded)
 		};
 		if app.ui.state::<Shown>(host).is_some_and(|s| s.0 == groups) {
 			return;
 		}
-		let empty = if inbox {
-			tr!("phone.inbox.nothing_needs_you")
-		} else {
-			tr!("widgets.skins_agents.no_agents")
-		};
+		let empty = tr!("widgets.skins_agents.no_agents");
 		ui!(patch &mut app.ui, host =>
-			<div class="ws-ag-list" class:inbox={inbox}>
+			<div class="ws-ag-list">
 				if groups.is_empty() {
 					<div class="ws-ag-empty">{empty.as_ref()}</div>
 				}
@@ -165,23 +153,13 @@ impl Reaction for List {
 	}
 }
 
-/// Session `s`'s agent panes by launch folder; `inbox`: only those that ask
-/// for a look.
-fn groups(s: &Session, inbox: bool, folded: Option<&HashSet<String>>) -> Vec<Group> {
+/// Agent panes by host and launch folder.
+fn groups(s: &Session, folded: Option<&HashSet<String>>) -> Vec<Group> {
 	let here = s.focus_id();
 	let mut groups: Vec<Group> = Vec::new();
 	for p in s.panes.iter().filter(|p| p.is_agent()) {
 		let card = deck::Card::of(s, p);
-		// A finish marks no row of the list (the inbox keeps it); working is
-		// no reason for a look.
-		let mark = if inbox {
-			match Mark::of(p) {
-				None | Some(Mark::Working) => continue,
-				mark => mark,
-			}
-		} else {
-			card.mark
-		};
+		let mark = card.mark;
 		let (title, full) = title(s, p);
 		let row = Row {
 			pane: p.id,
@@ -194,24 +172,26 @@ fn groups(s: &Session, inbox: bool, folded: Option<&HashSet<String>>) -> Vec<Gro
 			status: mark.map(Mark::sentence),
 			here: here == Some(p.id),
 		};
-		let (key, name) = folder(s, p);
+		let (key, mut name) = folder(s, p);
 		match groups.iter_mut().find(|g| g.key == key) {
 			Some(group) => group.rows.push(row),
-			None => groups.push(Group {
-				folded: folded.is_some_and(|keys| keys.contains(&key)),
-				key,
-				name,
-				rows: vec![row],
-			}),
+			None => {
+				if s.spans_hosts()
+					&& let Some(host) = s.host(hosts::host_of(p.id))
+				{
+					name.push_str(" · ");
+					name.push_str(&host.name);
+				}
+				groups.push(Group {
+					folded: folded.is_some_and(|keys| keys.contains(&key)),
+					key,
+					name,
+					rows: vec![row],
+				});
+			},
 		}
 	}
-	let rank = |row: &Row| {
-		if inbox {
-			row.mark.map_or(u8::MAX, |m| m as u8)
-		} else {
-			u8::from(row.mark != Some(Mark::Waiting))
-		}
-	};
+	let rank = |row: &Row| u8::from(row.mark != Some(Mark::Waiting));
 	for group in &mut groups {
 		group.rows.sort_by_key(rank);
 	}

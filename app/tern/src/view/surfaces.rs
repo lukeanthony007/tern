@@ -63,6 +63,8 @@ pub(super) fn resizing(app: &Tern) -> bool {
 /// frame.
 pub(super) fn tick(app: &mut Tern) {
 	rail::tick(&mut app.ui);
+	#[cfg(desktop)]
+	desktop::tick(app);
 }
 
 /// Geometry is in the frame's logical px. Reference live CSS lengths, not
@@ -137,7 +139,8 @@ pub(super) fn sync(app: &mut Tern) {
 	}
 	let next = desired.map(<[Surface]>::to_vec);
 	if let Some(old) = app.ui.take_state::<Mounted>(html) {
-		super::files::park(app);
+		#[cfg(native)]
+		desktop::unmount(app);
 		for bar in old.bars {
 			app.ui.remove(bar);
 		}
@@ -356,6 +359,32 @@ mod tests {
 	}
 
 	#[test]
+	fn custom_views_must_resolve_once_in_both_layouts() {
+		let mut spec = desktop_spec();
+		let frame = &mut spec[0]["frame"];
+		frame["panels"] = serde_json::json!([
+			{"id":"work","label":"Work","children":[{"kind":"group","axis":"row","children":[{"kind":"search"}]}]},
+			{"id":"knowledge","label":"Graph","children":[{"kind":"panel","id":"graph"}]}
+		]);
+		frame["left"]["views"] = serde_json::json!(["tabs", "work", "changes"]);
+		frame["right"]["views"] = serde_json::json!(["agents", "inbox", "knowledge"]);
+		frame["saved"] = serde_json::json!([frame["right"], frame["left"]]);
+		let read = |value| crate::settings::surfaces::read(value).unwrap();
+		let valid = read(spec.clone()).expect("views may move between edges");
+		assert_eq!(read(serde_json::to_value(&valid).unwrap()), Some(valid));
+		for (path, value) in [
+			("/0/frame/saved/0/views/2", "work"),
+			("/0/frame/panels/0/id", "agents"),
+			("/0/frame/panels/1/children/0/id", "../other"),
+			("/0/frame/left/views/1", "unregistered"),
+		] {
+			let mut bad = spec.clone();
+			*bad.pointer_mut(path).unwrap() = value.into();
+			assert!(read(bad).is_none(), "{path}");
+		}
+	}
+
+	#[test]
 	fn wheel_notches_zoom_the_block_under_the_pointer_without_focusing_it() {
 		use stencil_ui::{InputEvent, ScrollPhase};
 		let settings = Settings {
@@ -524,6 +553,45 @@ mod tests {
 		assert!(files::is_open(&app));
 		assert_eq!(app.ui.query_all(".ft").unwrap().as_slice(), &[tree]);
 		assert_eq!(files::room(&app), 0.0);
+	}
+
+	#[test]
+	fn desktop_mounts_mixed_controls_and_releases_docked_notifications_on_fold() {
+		let mut spec = desktop_spec();
+		let frame = &mut spec[0]["frame"];
+		frame["panels"] = serde_json::json!([{"id":"work","label":"Work","children":[
+			{"kind":"group","axis":"column","children":[{"kind":"sessions"},{"kind":"search"}]}
+		]}]);
+		frame["left"]["views"][0] = "work".into();
+		frame["left"]["active"] = "work".into();
+		frame["right"]["active"] = "inbox".into();
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(spec).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		app.ui.set_viewport(1200.0, 700.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let focus = app.session.focus_id();
+		assert_eq!(app.ui.query_all(".ws-left .su-session").unwrap().len(), 1);
+		assert_eq!(app.ui.query_all(".ws-left .su-search").unwrap().len(), 1);
+		let toggle = *app
+			.ui
+			.query_all(".ws-trailing .mirror")
+			.unwrap()
+			.first()
+			.unwrap();
+		for (time, open) in [(2000.0, false), (3000.0, true)] {
+			app.ui.click(toggle);
+			app.drain_deferred();
+			app.render();
+			app.ui.update(time);
+			assert_eq!(super::super::inbox::is_open(&app), open);
+			assert_eq!(app.ui.query_all(".ws-right .tn-ib-docked").unwrap().len(), usize::from(open));
+			assert_eq!(app.session.focus_id(), focus);
+		}
 	}
 
 	#[test]

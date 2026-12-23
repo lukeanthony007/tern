@@ -129,11 +129,28 @@ html.lay-rail.tabs-h #tabbar .tn-ib-pip {
 	box-shadow: 0 8px 24px -8px light-dark(rgb(0 0 0/10%), rgb(0 0 0/50%));
 	-stencil-rim: none;
 	zoom: var(--tn-zoom, 1);
-	&:not(.closing) {
+	&:not(.closing):not(.tn-ib-docked) {
 		animation: tnIbOpen 560ms spring(420ms, 0.12) backwards;
 	}
 	&.kit-popover.closing {
 		animation: tnIbClose var(--leave) var(--ease) both;
+	}
+	/* The sidebar already supplies the surface, bounds, zoom and chrome.
+	   Keep the native list and actions, not a floating sheet inside it. */
+	&.tn-ib-docked {
+		position: relative;
+		inset: auto;
+		flex: 1;
+		width: 100%;
+		max-width: none;
+		min-width: 0;
+		min-height: 0;
+		border-radius: 0;
+		background: none;
+		backdrop-filter: none;
+		box-shadow: none;
+		zoom: 1;
+		--ib-lag: 0 0;
 	}
 }
 /* past the edge by the sheet's shadow, so none of it shows at either end */
@@ -199,6 +216,10 @@ html.lay-dock .tn-ib {
 }
 .tn-ib-none {
 	--i: 1;
+}
+:scope.tn-ib-docked .tn-ib-sec,
+:scope.tn-ib-docked .tn-ib-none {
+	animation: none;
 }
 @keyframes tnIbSec {
 	from {

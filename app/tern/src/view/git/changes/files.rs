@@ -1745,7 +1745,7 @@ fn open(app: &mut Tern, sheet: Sheet, request: DiffRequest, mode: OpenMode) {
 		{
 			// Presses on the sheet show another file in the glimpse.
 			let from = match sheet {
-				Sheet::Changes => Some(app.tree.root),
+				Sheet::Changes => Some(super::host(app)),
 				Sheet::Block(id) => app.stage.pane_root(id),
 			};
 			if let Some(from) = from {

@@ -244,6 +244,7 @@
 			flex-direction: row;
 		}
 		.su-heading {
+			.su-origin { margin-left: auto; max-width: 48%; text-overflow: ellipsis; overflow: hidden; }
 			color: var(--t3);
 			font-size: 12px;
 			font-weight: 500;

@@ -182,6 +182,9 @@ fn sessions(app: &mut Tern, host: NodeId) {
 				<div class="su-session">
 					<button class="su-button su-heading" aria-expanded={if space.folded { "false" } else { "true" }} on:click={Pick::Session(space.id)}>
 						<i:chev-r/><span>{space.name.as_str()}</span>
+						if s.spans_hosts() && let Some(host) = s.host(hosts::host_of(space.id)) {
+							<span class="su-origin">{host.name.as_str()}</span>
+						}
 					</button>
 					if !space.folded {
 						for tab in s.tabs.iter().filter(|t| t.space == space.id), key = tab.id {

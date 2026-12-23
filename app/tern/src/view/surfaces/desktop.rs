@@ -2,6 +2,8 @@
 //! only the affected view, never the tab tree or the terminal underneath it.
 mod agents;
 mod explorer;
+#[cfg(desktop)]
+mod panel;
 
 use std::{fmt::Write as _, rc::Rc};
 
@@ -15,18 +17,22 @@ use super::{
 	rail,
 };
 use crate::{
-	settings::surfaces::{Axis, Desktop, Item, Sidebar, Surface, Tool, View},
+	settings::surfaces::{
+		Axis, Block, Desktop, Item, Panel, PanelBody, Sidebar, Surface, Tool, View,
+	},
 	view::{
 		self, Tern,
 		commands::Command,
-		files, menus,
+		files,
+		git::changes,
+		inbox, menus,
 		reactive::{self, Change, Phase, Reaction},
 		tabbar,
 	},
 };
 
 impl View {
-	fn label(self) -> &'static str {
+	fn label<'a>(&self, panels: &'a [Panel]) -> &'a str {
 		match self {
 			Self::Explorer => "Explorer",
 			Self::Agents => "Agents",
@@ -34,10 +40,18 @@ impl View {
 			Self::Sessions => "Sessions",
 			Self::Docs => "Docs",
 			Self::Tabs => "Tabs",
+			Self::Changes => "Changes",
+			Self::Panel(id) => {
+				&panels
+					.iter()
+					.find(|p| p.id == *id)
+					.expect("validated panel")
+					.label
+			},
 		}
 	}
 
-	fn icon(self) -> Icon {
+	fn icon(&self) -> Icon {
 		match self {
 			Self::Explorer => Icon::Folder,
 			Self::Agents => Icon::Message,
@@ -45,6 +59,8 @@ impl View {
 			Self::Sessions => Icon::Layers,
 			Self::Docs => Icon::File,
 			Self::Tabs => Icon::TabsH,
+			Self::Changes => Icon::Branch,
+			Self::Panel(_) => Icon::Grid,
 		}
 	}
 }
@@ -53,9 +69,19 @@ struct Side {
 	host:    NodeId,
 	content: NodeId,
 	config:  Sidebar,
+	mounted: Option<(View, NodeId)>,
+	panels:  Rc<[Panel]>,
 }
 struct Sides([Side; 2]);
 struct DesktopRoot(NodeId);
+
+fn show_changes(app: &mut Tern) -> bool {
+	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+		return false;
+	};
+	select(app, root, View::Changes);
+	true
+}
 
 fn set_files_open(app: &mut Tern, open: bool) {
 	let Some(&DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
@@ -141,7 +167,7 @@ fn toggle(app: &mut Tern, root: NodeId, i: usize) {
 	};
 	let side = &mut sides.0[i];
 	side.config.visible = !side.config.visible;
-	reveal(&mut app.ui, side, side.config.visible);
+	show(app, root, i, side);
 	save(app, root, sides);
 }
 
@@ -156,11 +182,8 @@ fn select(app: &mut Tern, root: NodeId, view: View) {
 		.find(|(_, s)| s.config.views.contains(&view))
 	{
 		side.config.visible = true;
-		reveal(&mut app.ui, side, true);
-		if side.config.active != view {
-			side.config.active = view;
-			show(app, root, i, side);
-		}
+		side.config.active = view;
+		show(app, root, i, side);
 	}
 	save(app, root, sides);
 }
@@ -169,15 +192,36 @@ fn move_view(app: &mut Tern, root: NodeId, i: usize) {
 	let Some(mut sides) = app.ui.take_state::<Sides>(root) else {
 		return;
 	};
-	let view = sides.0[i].config.active;
-	let source = &mut sides.0[i].config;
-	source.views.retain(|v| *v != view);
-	source.active = source.views[0];
-	let dest = &mut sides.0[1 - i].config;
-	dest.views.push(view);
-	dest.active = view;
+	// Detach both singleton bodies before either can be adopted by the
+	// other edge. Moving the last view exchanges the two active views.
+	for side in &mut sides.0 {
+		detach(app, side);
+	}
+	let [left, right] = &mut sides.0;
+	let (source, dest) = if i == 0 {
+		(&mut left.config, &mut right.config)
+	} else {
+		(&mut right.config, &mut left.config)
+	};
+	let index = source
+		.views
+		.iter()
+		.position(|v| v == &source.active)
+		.expect("active view");
+	if source.views.len() == 1 {
+		let other = dest
+			.views
+			.iter()
+			.position(|v| v == &dest.active)
+			.expect("active view");
+		std::mem::swap(&mut source.views[index], &mut dest.views[other]);
+		std::mem::swap(&mut source.active, &mut dest.active);
+	} else {
+		dest.active = source.views.remove(index);
+		dest.views.push(dest.active.clone());
+		source.active = source.views[index.min(source.views.len() - 1)].clone();
+	}
 	dest.visible = true;
-	reveal(&mut app.ui, &sides.0[1 - i], true);
 	for (index, side) in sides.0.iter_mut().enumerate() {
 		show(app, root, index, side);
 	}
@@ -192,65 +236,138 @@ fn menu(app: &mut Tern, root: NodeId, i: usize, from: NodeId) {
 	let mut items: Vec<_> = side
 		.views
 		.iter()
-		.map(|&v| {
-			MenuItem::new(v.label())
+		.map(|v| {
+			let v = v.clone();
+			MenuItem::new(v.label(&sides.0[i].panels).to_owned())
 				.lead(v.icon())
 				.checked(v == side.active)
 				.on_click(move |doc: &mut Document| {
+					let v = v.clone();
 					view::defer(doc, move |app| select(app, root, v));
 				})
 		})
 		.collect();
-	if side.views.len() > 1 {
-		items.push(
-			MenuItem::new(if i == 0 {
-				"Move view to right"
-			} else {
-				"Move view to left"
-			})
-			.on_click(move |doc: &mut Document| {
-				view::defer(doc, move |app| move_view(app, root, i));
-			}),
-		);
-	}
+	let action = if side.views.len() == 1 {
+		"Swap active views"
+	} else if i == 0 {
+		"Move view to right"
+	} else {
+		"Move view to left"
+	};
+	items.push(MenuItem::new(action).on_click(move |doc: &mut Document| {
+		view::defer(doc, move |app| move_view(app, root, i));
+	}));
 	let rect = app.ui.rect(from).raw();
 	menus::toggle_at(app, from, rect.x, rect.y + rect.h, items);
 }
 
-fn show(app: &mut Tern, root: NodeId, i: usize, side: &mut Side) {
-	if app.ui.contains(app.tree.root)
-		&& app
-			.ui
-			.ancestors(app.tree.root)
-			.any(|node| node == side.content)
-	{
-		files::park(app);
+fn detach(app: &mut Tern, side: &mut Side) {
+	if let Some((view, body)) = side.mounted.take() {
+		match view {
+			View::Explorer => files::park(app),
+			View::Changes => changes::undock(app, body),
+			View::Inbox => inbox::undock(app, body),
+			#[cfg(desktop)]
+			View::Panel(_) => panel::undock(app, body),
+			_ => {},
+		}
+		app.ui.set_text(side.content, "");
 	}
-	app.ui.set_text(side.content, "");
-	let v = side.config.active;
-	if v == View::Explorer {
+}
+
+#[cfg(desktop)]
+pub(super) fn tick(app: &mut Tern) {
+	let Some(DesktopRoot(root)) = app.ui.state::<DesktopRoot>(app.ui.root()) else {
+		return;
+	};
+	let Some(sides) = app.ui.state::<Sides>(*root) else {
+		return;
+	};
+	let bodies = sides.0.each_ref().map(|s| match s.mounted.as_ref()? {
+		(View::Panel(_), body) => Some(*body),
+		_ => None,
+	});
+	for body in bodies.into_iter().flatten() {
+		panel::tick(app, body);
+	}
+}
+
+pub(super) fn unmount(app: &mut Tern) {
+	let html = app.ui.root();
+	if let Some(DesktopRoot(root)) = app.ui.take_state::<DesktopRoot>(html)
+		&& let Some(mut sides) = app.ui.take_state::<Sides>(root)
+	{
+		for side in &mut sides.0 {
+			detach(app, side);
+		}
+		files::leave_desktop(app);
+	}
+}
+
+fn show(app: &mut Tern, root: NodeId, i: usize, side: &mut Side) {
+	reveal(&mut app.ui, side, side.config.visible);
+	if side
+		.mounted
+		.as_ref()
+		.is_some_and(|(v, _)| *v == side.config.active)
+	{
+		if !side.config.visible
+			&& matches!(side.config.active, View::Inbox | View::Changes | View::Panel(_))
+		{
+			detach(app, side);
+		}
+		return;
+	}
+	detach(app, side);
+	let v = &side.config.active;
+	if !side.config.visible && *v != View::Explorer {
+		return;
+	}
+	if *v == View::Explorer {
 		let body = node(&mut app.ui, side.content, "ws-body ws-files");
 		files::embed(app, body);
+		side.mounted = Some((v.clone(), body));
 		return;
 	}
 	let head = node(&mut app.ui, side.content, "ws-header");
+	let label = v.label(&side.panels);
 	let picker = ui!(retain &mut app.ui, head =>
-		<button class="ws-view" aria-haspopup="menu" aria-label={v.label()}><i:{v.icon()}/></button>
+		<button class="ws-view" aria-haspopup="menu" aria-label={label}><i:{v.icon()}/></button>
 	);
-	ui!(retain &mut app.ui, picker => <span>{v.label()}</span>);
+	ui!(retain &mut app.ui, picker => <span>{label}</span>);
 	ui!(retain &mut app.ui, picker => <i:chev/>);
 	app.ui.on_event(picker, EventKind::Click, move |doc, _| {
 		view::defer(doc, move |app| menu(app, root, i, picker))
 	});
 	let body = node(&mut app.ui, side.content, "ws-body");
+	side.mounted = Some((v.clone(), body));
 	match v {
 		View::Explorer => unreachable!("Explorer embeds the native Files pane"),
 		View::Docs => explorer::mount(app, body),
-		View::Agents | View::Inbox => {
-			if v == View::Agents {
-				button(app, head, Icon::Pen, "New agent", |app| Command::NewAgentBlock.run(app));
+		View::Agents => {
+			button(app, head, Icon::Pen, "New agent", |app| Command::NewAgentBlock.run(app));
+			agents::mount(app, body);
+		},
+		View::Inbox => inbox::dock(app, body),
+		View::Changes => changes::dock(app, body),
+		View::Panel(id) => {
+			let spec = side
+				.panels
+				.iter()
+				.find(|p| p.id == *id)
+				.expect("validated panel");
+			match &spec.children {
+				PanelBody::Items(items) => {
+					group(app, body, Axis::Column, items);
+				},
+				PanelBody::Block([Block::Panel { id }]) => {
+					#[cfg(desktop)]
+					panel::dock(app, body, id, &spec.id);
+					#[cfg(not(desktop))]
+					app.ui
+						.set_text(body, &format!("{id} requires a desktop host"));
+				},
 			}
-			agents::mount(app, body, v == View::Inbox);
 		},
 		View::Sessions => {
 			button(app, head, Icon::Layers, "Switch session", |app| Command::SwitchSession.run(app));
@@ -307,7 +424,11 @@ pub(super) fn mount(
 	let root = node(&mut app.ui, body, "su-container ws-leading");
 	let html = app.ui.root();
 	app.ui.set_state(html, DesktopRoot(root));
-	files::desktop(app, set_files_open, files_menu);
+	let git = [&config.left, &config.right]
+		.iter()
+		.any(|s| s.views.contains(&View::Changes));
+	files::desktop(app, set_files_open, files_menu, git.then_some(show_changes));
+	let panels: Rc<[Panel]> = config.panels.clone().into();
 	let end = node(&mut app.ui, body, "su-container ws-trailing");
 	bars.extend([root, end]);
 	let sides = [(&config.left, "left", 0), (&config.right, "right", 1)].map(|(base, edge, i)| {
@@ -315,8 +436,8 @@ pub(super) fn mount(
 		let host = node(&mut app.ui, body, &format!("su-container ws-side ws-{edge}"));
 		app.ui.toggle_class(host, "window", config.window);
 		let content = node(&mut app.ui, host, "ws-content");
-		let mut side = Side { host, content, config: config.clone() };
-		reveal(&mut app.ui, &side, config.visible);
+		let mut side =
+			Side { host, content, config: config.clone(), mounted: None, panels: panels.clone() };
 		show(app, root, i, &mut side);
 		let var: Rc<str> = format!("--ws-{edge}-width").into();
 		rail::mount(&mut app.ui, host, var.clone(), config.width, base.width, i == 1);

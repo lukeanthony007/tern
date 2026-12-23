@@ -267,7 +267,15 @@
 @scope (.gb-changes, .gb-inspector, .ki) {
 .gb-changes {
 	flex: 1;
+	min-width: 0;
 	min-height: 0;
+}
+.gb-changes.parked {
+	display: none;
+}
+.gb-changes .ki-open-folder {
+	align-self: center;
+	margin: 12px;
 }
 
 .ki {

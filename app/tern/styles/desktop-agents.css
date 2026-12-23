@@ -1,4 +1,4 @@
-/* Workspace sidebar Agents and Inbox lists (html.tn-desktop over tiles;
+/* Workspace sidebar Agents list (html.tn-desktop over tiles;
    view/surfaces/desktop/agents.rs): agent panes grouped under their launch
    folder. A group's head is a quiet label with its chevron at the end; a
    click folds the group (the rows close on grid-template-rows). A row is a

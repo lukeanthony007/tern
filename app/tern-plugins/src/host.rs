@@ -950,6 +950,22 @@ impl Runtime {
 		Self::create(Some(paths), switches, wake, clock)
 	}
 
+	/// Starts just one installed service for an embedded surface. Unlike
+	/// a session host this never starts other plugins or watches the folder.
+	#[must_use]
+	pub fn isolated(
+		paths: Paths,
+		switches: Switches,
+		plugin: &str,
+		wake: Wake,
+		clock: Clock,
+	) -> Self {
+		let mut runtime = Self::native(wake, clock);
+		runtime.paths = Some(paths);
+		runtime.reload_one(plugin, switches);
+		runtime
+	}
+
 	/// Starts native blocks without loading or watching a plugin directory.
 	#[must_use]
 	pub fn native(wake: Wake, clock: Clock) -> Self {

@@ -106,6 +106,12 @@ pub(in crate::view::git) fn reconcile_slots(
 /// The mounted Changes tab.
 #[derive(Default)]
 pub struct Changes {
+	/// The single retained sheet, shared by the legacy tab and native sidebar.
+	root: NodeId,
+	/// The independently assigned sidebar body, while expanded.
+	dock: Option<NodeId>,
+	/// A hidden sheet retains drafts without keeping its repository active.
+	pub(in crate::view::git) retained: Option<Place>,
 	/// Its sheet; the repository is the followed checkout's, once open.
 	pub(in crate::view::git) panel: Panel,
 	/// The phone's row being swiped, or resting open on its actions.
@@ -127,14 +133,63 @@ pub(in crate::view::git) enum View {
 	Wip(wip::WipFrame),
 }
 
-/// Mounts the tab's header, body and footer into the pane's Changes host.
+/// Mounts the tab's sheet unless the desktop owns its independent placement.
 pub fn mount(app: &mut Tern) {
+	if independent(app) {
+		return;
+	}
 	let host = tab_body(app, FilesTab::Changes);
+	mount_at(app, host);
+}
+
+/// Gives an expanded sidebar body the single native working-tree sheet.
+pub fn dock(app: &mut Tern, body: NodeId) {
+	app.git.changes.dock = Some(body);
+	mount_at(app, body);
+	sync(app);
+}
+
+/// Parks the sheet before its sidebar body is removed, including collapse.
+pub fn undock(app: &mut Tern, body: NodeId) {
+	if app.git.changes.dock != Some(body) {
+		return;
+	}
+	let focused = has_focus(app);
+	app.git.changes.dock = None;
+	let root = app.git.changes.root;
+	if app.ui.contains(root) {
+		app.ui.append(app.stage.root(), root);
+		app.ui.toggle_class(root, "parked", true);
+	}
+	app.git.changes.retained = app.git.changes.panel.root.take();
+	if focused {
+		app.ui.blur();
+		crate::view::stage::focus_grid(app);
+	}
+}
+
+/// Whether the desktop places Changes separately from the Explorer.
+pub(in crate::view) fn independent(app: &Tern) -> bool {
+	app.git.changes.dock.is_some() || crate::view::files::changes_sidebar(app)
+}
+
+/// The retained sheet's focus and transient-return target, wherever mounted.
+pub(in crate::view) fn host(app: &Tern) -> NodeId {
+	app.git.changes.root
+}
+
+fn mount_at(app: &mut Tern, host: NodeId) {
+	let root = app.git.changes.root;
+	if app.ui.contains(root) {
+		app.ui.append(host, root);
+		app.ui.toggle_class(root, "parked", false);
+		return;
+	}
 	let mut head = NodeId::default();
 	let mut scroll = NodeId::default();
 	let mut foot = NodeId::default();
 	let root = ui!(retain &mut app.ui, host =>
-		<div class="ki gb-changes ki-wip">
+		<div class="ki gb-changes ki-wip" tabindex="-1">
 			<div ref={&mut head} class="ki-head"/>
 			<div ref={&mut scroll} class="ki-scroll"/>
 			<div ref={&mut foot} class="ki-foot"/>
@@ -146,6 +201,7 @@ pub fn mount(app: &mut Tern) {
 		git::PHONE,
 	]);
 	let c = &mut app.git.changes;
+	c.root = root;
 	c.panel.head = head;
 	c.panel.lists.scroll = scroll;
 	c.panel.foot = foot;
@@ -154,14 +210,30 @@ pub fn mount(app: &mut Tern) {
 /// Syncs the tab with the followed repository while it shows.
 pub fn sync(app: &mut Tern) {
 	let _span = tracing::trace_span!("git_changes_sync").entered();
-	if !app.ui.contains(app.git.changes.panel.head)
-		|| !crate::view::files::is_open(app)
-		|| crate::view::files::tab(app) != FilesTab::Changes
-	{
-		app.git.changes.panel.root = None;
+	if !independent(app) {
+		let legacy = tab_body(app, FilesTab::Changes);
+		if app.ui.contains(legacy) && app.ui.parent(host(app)) != Some(legacy) {
+			mount_at(app, legacy);
+		}
+	}
+	let visible = if independent(app) {
+		app.git
+			.changes
+			.dock
+			.is_some_and(|body| app.ui.contains(body))
+			&& !crate::view::phone::on(app)
+	} else {
+		crate::view::files::is_open(app) && crate::view::files::tab(app) == FilesTab::Changes
+	};
+	if !app.ui.contains(app.git.changes.panel.head) || !visible {
+		if let Some(root) = app.git.changes.panel.root.take() {
+			app.git.changes.retained = Some(root);
+		}
 		return;
 	}
-	let next = git::focused_root(app).map(|dir| follow(app, dir));
+	app.git.changes.retained = None;
+	let (focused, finding) = git::followed(app);
+	let next = focused.map(|dir| follow(app, dir));
 	app.git.changes.panel.root = next
 		.as_ref()
 		.map(|(root, _)| root)
@@ -180,7 +252,7 @@ pub fn sync(app: &mut Tern) {
 	let phone = crate::view::phone::on(app);
 	if app
 		.ui
-		.memo::<View, _>(scroll, (phone, next.clone()), |doc, scroll| {
+		.memo::<View, _>(scroll, (phone, finding, next.clone()), |doc, scroll| {
 			doc.toggle_class(scroll, "enter", moved);
 		}) {
 		rebuild(app, next.as_ref(), moved);
@@ -221,7 +293,7 @@ pub(in crate::view::git) fn follow(app: &mut Tern, dir: Place) -> (Place, View) 
 /// else the body stays where it was scrolled.
 fn rebuild(app: &mut Tern, next: Option<&(Place, View)>, moved: bool) {
 	let _span = tracing::trace_span!("git_changes_rebuild").entered();
-	let host = tab_body(app, FilesTab::Changes);
+	let host = host(app);
 	let kept = if moved {
 		None
 	} else {
@@ -247,7 +319,28 @@ fn rebuild(app: &mut Tern, next: Option<&(Place, View)>, moved: bool) {
 		mount_view(app, Sheet::Changes, acts, root, view);
 	} else {
 		inspector::clear_head(&mut app.ui, head);
-		reconcile_slots(&mut app.ui, scroll, &[]);
+		let finding = git::followed(app).1;
+		if finding {
+			card(app, Sheet::Changes, &tr!("git.changes_mod.reading_the_repository"), "");
+		} else {
+			card(
+				app,
+				Sheet::Changes,
+				"No repository",
+				"Focus a pane in a Git checkout, or open a folder.",
+			);
+			let slots = reconcile_slots(&mut app.ui, scroll, &[
+				("card", Tag::Div),
+				("open-folder", Tag::Button),
+			]);
+			ui!(patch &mut app.ui, slots[1] =>
+				<button class="btn sm ki-open-folder" on:click={|doc, _| {
+					crate::view::defer(doc, crate::view::files::open_folder);
+				}}>
+					<i:folder-go/>{tr!("files_carly.files_mod.open_folder")}
+				</button>
+			);
+		}
 	}
 	offset.restore(&mut app.ui);
 	// The control focus was on (a list, a button) takes it again.
@@ -346,8 +439,9 @@ pub fn focus_composer(app: &mut Tern, origin: &Origin) {
 
 /// Whether keyboard focus is in the Changes tab.
 pub fn has_focus(app: &Tern) -> bool {
-	let host = tab_body(app, FilesTab::Changes);
+	let host = host(app);
 	app.ui.contains(app.git.changes.panel.head)
+		&& !app.ui.has_class(host, "parked")
 		&& app
 			.ui
 			.focused()
@@ -478,6 +572,86 @@ mod tests {
 	fn input(app: &mut Tern, event: InputEvent) {
 		app.ui.handle_input(event);
 		app.drain_deferred();
+	}
+
+	#[test]
+	fn dock_keeps_explorer_and_retains_the_composer_across_body_removal() {
+		let repo = TempRepo::new("dock");
+		let mut app = changes_app(&repo.0);
+		let root = host(&app);
+		let field = summary_field(&app);
+		app.ui.focus(field);
+		input(&mut app, InputEvent::Text(String::from("retained draft")));
+		let ui_root = app.ui.root();
+		app.ui.toggle_class(ui_root, "tn-desktop", true);
+		let body = app.ui.create(Tag::Div);
+		app.ui.append(ui_root, body);
+		dock(&mut app, body);
+		assert_eq!(crate::view::files::tab(&app), FilesTab::Files);
+		assert_eq!(app.ui.parent(root), Some(body));
+		assert_eq!(summary_field(&app), field);
+		app.ui.focus(field);
+		assert!(has_focus(&app));
+		crate::filetree::set_tab(&mut app.session, FilesTab::Files);
+
+		undock(&mut app, body);
+		app.ui.remove(body);
+		app.render();
+		assert!(app.ui.contains(root));
+		assert!(app.git.changes.panel.root.is_none());
+		let replacement = app.ui.create(Tag::Div);
+		app.ui.append(ui_root, replacement);
+		dock(&mut app, replacement);
+		assert_eq!(host(&app), root);
+		assert_eq!(summary_field(&app), field);
+		assert_eq!(app.ui.input_value(field), "retained draft");
+		assert!(!app.ui.has_class(root, "parked"));
+		assert_eq!(app.ui.query_all(".gb-changes").unwrap(), vec![root]);
+	}
+
+	#[test]
+	fn dock_outside_a_repository_offers_open_folder() {
+		let repo = TempRepo::new("dock-outside");
+		std::fs::remove_dir_all(repo.0.join(".git")).unwrap();
+		let settings = Settings { shell: String::from("/bin/sh"), ..Settings::default() };
+		let mut app = Tern::new(Session::new(settings, repo.0.clone(), true));
+		app.session.set_wake(stencil_thread::Wake::Noop);
+		app.ui.set_viewport(1440.0, 900.0, 1.0);
+		let body = app.ui.create(Tag::Div);
+		let ui_root = app.ui.root();
+		app.ui.append(ui_root, body);
+		dock(&mut app, body);
+		settle(&mut app, |app| git::focused_settled(app));
+		app.render();
+		assert!(app.git.changes.panel.root.is_none());
+		assert!(composer::summary(&app, Sheet::Changes).is_none());
+		assert_eq!(app.ui.query_all(".ki-open-folder").unwrap().len(), 1);
+		assert!(app.ui.text_content(host(&app)).contains("No repository"));
+	}
+
+	#[test]
+	fn docked_changes_stages_while_explorer_shows_files() {
+		let repo = TempRepo::new("dock-stage");
+		std::fs::write(repo.0.join("unstaged.txt"), "new\n").unwrap();
+		let mut app = changes_app(&repo.0);
+		let ui_root = app.ui.root();
+		app.ui.toggle_class(ui_root, "tn-desktop", true);
+		let body = app.ui.create(Tag::Div);
+		app.ui.append(ui_root, body);
+		dock(&mut app, body);
+		crate::filetree::set_tab(&mut app.session, FilesTab::Files);
+		app.render();
+		let list = app.ui.query_all(".ki-list").unwrap()[0];
+		app.ui.focus(list);
+		input(&mut app, InputEvent::KeyDown {
+			key:      Key::Char('s'),
+			mods:     Modifiers::default(),
+			repeat:   false,
+			physical: Default::default(),
+		});
+		settle(&mut app, |app| shown_repo(app).snap.working.staged().count() == 2);
+		assert_eq!(crate::view::files::tab(&app), FilesTab::Files);
+		assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "staged.txt\nunstaged.txt\n");
 	}
 
 	#[test]

@@ -98,6 +98,22 @@
 			color: var(--t1);
 			.ico:last-child { width: 11px; height: 11px; }
 		}
+		.ws-panel {
+			position: relative;
+			display: flex;
+			flex-direction: column;
+			flex: 1;
+			min-height: 0;
+			overflow: hidden;
+			--tv-aside: 0px;
+			> .sf-main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+			> .sf-dock { flex: none; }
+		}
+		.ws-body > .su-group {
+			flex: 1;
+			.su-row-items { flex-wrap: wrap; flex: none; }
+			.su-column-items { flex: none; }
+		}
 		.ws-tabs, .ws-body > .su-group {
 			overflow-y: auto;
 			scrollbar-width: thin;

@@ -947,7 +947,7 @@ pub(super) fn caption<'a>(pane: &crate::session::Pane, label: &'a str) -> Captio
 }
 
 /// What a view of `surfaces` in pane `pane` syncs and fits with.
-fn env<'a>(
+pub(super) fn env<'a>(
 	surfaces: &'a stencil_term::Surfaces,
 	window: &'a Cx,
 	pane: &'a PaneCx<'a>,

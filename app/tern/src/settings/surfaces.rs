@@ -155,7 +155,7 @@ fn valid_items(items: &[Item], depth: usize, budget: &mut usize) -> bool {
 }
 
 /// An application view, independent of the edge it occupies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum View {
 	/// Files under the focused local pane's working directory.
@@ -168,8 +168,46 @@ pub enum View {
 	Tabs,
 	/// Agent panes grouped by folder.
 	Agents,
-	/// Agent panes needing attention.
+	/// Native notification center.
 	Inbox,
+	/// Working tree, staging and commit composer.
+	Changes,
+	/// A declared component tree or installed block.
+	#[serde(untagged)]
+	Panel(String),
+}
+
+/// Named views are declared once. Saved placements only refer to their ids.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Panel {
+	/// Stable view id.
+	pub id:       String,
+	/// View menu and header title.
+	pub label:    String,
+	/// Children fill a column, or one interactive block owns the viewport.
+	pub children: PanelBody,
+}
+
+/// Blocks own their scrolling, focus and resize lifecycle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PanelBody {
+	/// A single mounted Style block.
+	Block([Block; 1]),
+	/// Native surface items, including nested containers.
+	Items(Vec<Item>),
+}
+
+/// Only an installed panel id crosses this boundary, never executable code.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Block {
+	/// A panel registered by the local host.
+	Panel {
+		/// Block id in the app's enabled panel catalog.
+		id: String,
+	},
 }
 
 /// One edge of the desktop, including the views assigned to it.
@@ -210,6 +248,9 @@ pub struct Desktop {
 	pub left:        Sidebar,
 	/// Initial right column.
 	pub right:       Sidebar,
+	/// Custom views available to the two edges.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub panels:      Vec<Panel>,
 	/// Native changes relative to the declared sides. The original widths remain
 	/// the reset targets.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -236,18 +277,25 @@ pub struct Desktop {
 
 impl Desktop {
 	fn valid(&self) -> bool {
-		fn views(left: &Sidebar, right: &Sidebar) -> Option<u8> {
-			let mut seen = 0;
+		fn identifier(id: &str) -> bool {
+			id.starts_with(|c: char| c.is_ascii_lowercase())
+				&& id
+					.bytes()
+					.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+		}
+		fn views<'a>(
+			left: &'a Sidebar,
+			right: &'a Sidebar,
+		) -> Option<stencil_hash::HashSet<&'a View>> {
+			let mut seen = stencil_hash::HashSet::default();
 			for side in [left, right] {
 				if !(128..=480).contains(&side.width) || !side.views.contains(&side.active) {
 					return None;
 				}
-				for &view in &side.views {
-					let bit = 1 << view as u8;
-					if seen & bit != 0 {
+				for view in &side.views {
+					if !seen.insert(view) {
 						return None;
 					}
-					seen |= bit;
 				}
 			}
 			Some(seen)
@@ -255,10 +303,38 @@ impl Desktop {
 		let Some(all) = views(&self.left, &self.right) else {
 			return false;
 		};
+		let mut names = stencil_hash::HashSet::default();
+		if self.panels.len() > 32
+			|| !self.panels.iter().all(|panel| {
+				identifier(&panel.id)
+					&& names.insert(panel.id.as_str())
+					&& !panel.label.trim().is_empty()
+					&& panel.label.chars().count() <= 120
+					&& match &panel.children {
+						PanelBody::Block([Block::Panel { id }]) => {
+							identifier(id) && !id.contains('_') && !id.ends_with('-') && !id.contains("--")
+						},
+						PanelBody::Items(children) => {
+							!children.is_empty() && valid_items(children, 0, &mut 64)
+						},
+					}
+			}) {
+			return false;
+		}
+		for view in &all {
+			if let View::Panel(id) = view
+				&& !names.remove(id.as_str())
+			{
+				return false;
+			}
+		}
+		if !names.is_empty() {
+			return false;
+		}
 		self
 			.saved
 			.as_ref()
-			.is_none_or(|[left, right]| views(left, right) == Some(all))
+			.is_none_or(|[left, right]| views(left, right).as_ref() == Some(&all))
 			&& (24..=64).contains(&self.thickness)
 			&& (20..=self.thickness).contains(&self.controls)
 			&& (12..=self.controls).contains(&self.icon)
@@ -273,7 +349,7 @@ impl Desktop {
 				.iter()
 				.enumerate()
 				.all(|(i, t)| !self.end[..i].contains(t))
-			&& (!self.end.contains(&Tool::Inbox) || all & (1 << View::Inbox as u8) != 0)
+			&& (!self.end.contains(&Tool::Inbox) || all.contains(&View::Inbox))
 	}
 }
 

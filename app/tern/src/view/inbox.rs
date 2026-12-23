@@ -440,6 +440,8 @@ pub struct Inbox {
 	popover:  Option<PopoverHandle>,
 	/// The column.
 	root:     NodeId,
+	/// The sidebar body hosting the column instead of a popover.
+	docked:   Option<NodeId>,
 	/// Showing.
 	open:     bool,
 	/// The selection.
@@ -774,6 +776,10 @@ pub fn needs_host(app: &Tern) -> Option<NodeId> {
 /// Opens the Notification Center, or closes it when open; on the phone, the
 /// Attention sheet ([`super::attention`]).
 pub fn toggle(app: &mut Tern) {
+	if app.inbox.docked.is_some() {
+		open(app, Select::First);
+		return;
+	}
 	if super::phone::on(app) {
 		super::attention::toggle(app);
 		return;
@@ -793,7 +799,9 @@ pub fn toggle(app: &mut Tern) {
 /// selection; else the keys move to the stacks when they show, and the Center
 /// opens when they don't. On the phone, the Attention sheet.
 pub fn shortcut(app: &mut Tern) {
-	if super::phone::on(app) {
+	if app.inbox.docked.is_some() {
+		open(app, Select::First);
+	} else if super::phone::on(app) {
 		super::attention::toggle(app);
 	} else if app.inbox.open {
 		close(app);
@@ -810,6 +818,18 @@ pub fn shortcut(app: &mut Tern) {
 /// opens instead. Input outside it and its badge (whose click toggles it)
 /// closes it, and closing gives the keyboard back to what had it.
 pub fn open(app: &mut Tern, from: Select) {
+	if app.inbox.docked.is_some() {
+		app.inbox.keyed = true;
+		focus_list(app);
+		if (from == Select::Needs || app.inbox.sel == Some(Stop::Needs))
+			&& needs::enter(app, Shelf::Center, At::First)
+		{
+			enter_needs(app);
+		} else {
+			select(app);
+		}
+		return;
+	}
 	if super::phone::on(app) {
 		super::attention::open(app, false);
 		return;
@@ -834,8 +854,12 @@ pub fn open(app: &mut Tern, from: Select) {
 		.dismiss(PopoverDismiss::Light { invoker: badge })
 		.focus(PopoverFocus::Restore)
 		.role("dialog", tr!("phone.inbox.notification_center"))
-		.open_window_with(&mut app.ui, |doc| crate::view::defer(doc, closed));
+		.open_window(&mut app.ui);
 	let root = popover.root;
+	app.ui.on_layer_dismiss(root, move |doc| {
+		popover.close(doc);
+		super::defer(doc, move |app| closed(app, root));
+	});
 	mount(app, root);
 	app.inbox.popover = Some(popover);
 	app.inbox.open = true;
@@ -921,10 +945,78 @@ pub fn needs_edge(app: &mut Tern, edge: Edge) {
 	}
 }
 
-/// Mounts the column's frame into the popover's `root`: the list with its
-/// sections and empty state, then the footer.
+/// Mounts the native Notification Center in a sidebar body without taking
+/// the keyboard or opening another layer. The sidebar owns its outer chrome.
+pub(in crate::view) fn dock(app: &mut Tern, body: NodeId) {
+	if app.inbox.docked == Some(body) {
+		return;
+	}
+	if let Some(previous) = app.inbox.docked {
+		undock(app, previous);
+	}
+	// Retire an open popover before replacing its root. A queued dismissal
+	// carries that old root and cannot close the docked presentation.
+	if let Some(popover) = app.inbox.popover.take() {
+		popover.close(&mut app.ui);
+		app.ui.remove_attr(popover.root, "id");
+	}
+	banners::stow(app);
+	let root = {
+		let ui = &mut app.ui;
+		ui!(retain ui, body =>
+			<div class="tn-ib-docked" role="region" aria-label={tr!("phone.inbox.notification_center")}/>
+		)
+	};
+	mount(app, root);
+	app.inbox.docked = Some(body);
+	app.inbox.open = true;
+	app.inbox.sel = None;
+	app.inbox.at = 0;
+	app.inbox.keyed = false;
+	app.inbox.stops.clear();
+	app.inbox.unfolded.clear();
+	app.inbox.needy = false;
+	needs::sync_center(app);
+	badges(app);
+	column(app);
+}
+
+/// Releases the Center before its sidebar body is removed or collapsed.
+/// The caller's render restores the stage's Needs you stacks.
+pub(in crate::view) fn undock(app: &mut Tern, body: NodeId) {
+	if app.inbox.docked != Some(body) {
+		return;
+	}
+	let root = app.inbox.root;
+	let focused = app
+		.ui
+		.focused()
+		.is_some_and(|node| app.ui.inclusive_ancestors(node).any(|p| p == root));
+	app.inbox.docked = None;
+	app.inbox.open = false;
+	app.inbox.root = NodeId::default();
+	app.inbox.sel = None;
+	app.inbox.stops.clear();
+	app.inbox.unfolded.clear();
+	app.inbox.keyed = false;
+	app.inbox.needy = false;
+	app.inbox.needs_h = None;
+	app.inbox.shift = None;
+	needs::sync_center(app);
+	if app.ui.contains(root) {
+		app.ui.remove(root);
+	}
+	badges(app);
+	if focused {
+		stage::focus_grid(app);
+	}
+}
+
+/// Mounts the column's frame into `root`: the list with its sections and
+/// empty state, then the footer.
 fn mount(app: &mut Tern, root: NodeId) {
 	let ui = &mut app.ui;
+	let docked = ui.has_class(root, "tn-ib-docked");
 	ui.attach_component_sheets(root, "tn-inbox", &[SHEET, banners::SHEET, needs::SHEET]);
 	ui.on_action(root, move |doc, action: &InboxAction| {
 		let action = *action;
@@ -1027,14 +1119,18 @@ fn mount(app: &mut Tern, root: NodeId) {
 			<div class="tn-ib-agenda"/>
 		</div>
 	);
-	ui!(retain ui, root =>
+	let footer = ui!(retain ui, root =>
 		<div class="tn-ib-ft">
 			<button class="tn-ib-set" on:click={InboxAction::Settings}>{tr!("phone.inbox.notification_settings")}</button>
-			<button class="tn-ib-close" aria-label={tr!("phone.inbox.close_center")} title={tr!("phone.inbox.close_center")}
-				on:click={InboxAction::Close}><i:x/></button>
 		</div>
 	);
-	ui.set_focus_boundary(root, true);
+	if !docked {
+		ui!(retain ui, footer =>
+			<button class="tn-ib-close" aria-label={tr!("phone.inbox.close_center")} title={tr!("phone.inbox.close_center")}
+				on:click={InboxAction::Close}><i:x/></button>
+		);
+	}
+	ui.set_focus_boundary(root, !docked);
 	let inbox = &mut app.inbox;
 	inbox.root = root;
 	inbox.swept = false;
@@ -1047,17 +1143,19 @@ fn mount(app: &mut Tern, root: NodeId) {
 pub fn close(app: &mut Tern) {
 	if let Some(popover) = app.inbox.popover.take() {
 		popover.close(&mut app.ui);
-		closed(app);
+		closed(app, popover.root);
 	}
 }
 
 /// Updates the inbox after the column is dismissed. The column stays drawn
 /// for its exit (`inbox.css` `--leave`), no longer `#inbox`: one opened
 /// meanwhile is.
-fn closed(app: &mut Tern) {
+fn closed(app: &mut Tern, root: NodeId) {
+	if app.inbox.root != root || app.inbox.docked.is_some() {
+		return;
+	}
 	app.inbox.popover = None;
 	app.inbox.open = false;
-	let root = app.inbox.root;
 	if app.ui.contains(root) {
 		app.ui.remove_attr(root, "id");
 	}
@@ -2556,6 +2654,9 @@ fn keydown(app: &mut Tern, key: Key, m: Modifiers) {
 /// edge from under the bar to the foot; the dock layout stands it on the
 /// dock instead, rising out of the bell.
 fn place(app: &mut Tern) {
+	if app.inbox.docked.is_some() {
+		return;
+	}
 	let root = app.inbox.root;
 	use stencil_ui::top_layer::{Anchor, AnchorGeometry, AnchorPlacement, AnchorSizing};
 	if super::shell::layout(app) != Some(crate::settings::Layout::Dock) {
@@ -2792,6 +2893,94 @@ mod tests {
 	fn app(layout: Layout, tabs: TabOrientation) -> Tern {
 		let settings = Settings { layout, tabs, ..Settings::default() };
 		Tern::new(Session::new(settings, PathBuf::from("/tmp"), true))
+	}
+
+	#[test]
+	fn docking_keeps_the_keyboard_and_actionable_needs_when_history_is_cleared() {
+		use stencil_term::{Inbox as Feed, Screen, Terminal};
+
+		let mut session = Session::new(Settings::default(), std::env::temp_dir(), true);
+		let pane = session.focus_id().unwrap();
+		let feed = Feed::new();
+		session.pane_mut(pane).unwrap().term =
+			Some(Terminal::remote(Screen::new(80, 24), crate::session::tests::Played, &feed));
+		let mut app = Tern::new(session);
+		app.stage.reclaim_terms(&mut app.session);
+		feed.push(b"\x1b]7501;state=blocked:kind=question:app=omp\x07");
+		app.session.poll();
+		app.session
+			.record(pane, Alert::Bell, String::from("Build ready"));
+		app.session
+			.record(pane, Alert::Waiting, String::from("Allow the action"));
+		app.render();
+		let body = {
+			let ui = &mut app.ui;
+			let parent = ui.body();
+			ui!(retain ui, parent => <div/>)
+		};
+		let badge = badge_button(&app).unwrap();
+		app.ui.focus(badge);
+
+		dock(&mut app, body);
+		assert_eq!(app.ui.focused(), Some(badge), "mounting must not take the keyboard");
+		assert!(app.inbox.stops.contains(&Stop::Needs));
+		assert!(app.inbox.stops.contains(&Stop::Card((pane, Kind::Bell))));
+		let root = app.inbox.root;
+		assert_eq!(app.ui.parent(root), Some(body));
+		assert!(app.ui.query_all("#inbox .tn-ib-close").unwrap().is_empty());
+		let center = needs_host(&app).unwrap();
+		assert!(!app.ui.children(center).is_empty(), "real Needs you cards mount in the sidebar");
+
+		clear_history(&mut app);
+		assert!(is_open(&app), "clearing history must leave the sidebar mounted");
+		assert!(app.inbox.stops.contains(&Stop::Needs));
+		assert!(!app.inbox.stops.contains(&Stop::Card((pane, Kind::Bell))));
+		assert_eq!(app.session.inbox.entries().len(), 1);
+		assert_eq!(app.session.inbox.entries()[0].alert, Alert::Waiting);
+		open(&mut app, Select::Needs);
+		assert_eq!(app.inbox.sel, Some(Stop::Needs));
+		assert_eq!(needs::selected(&app, Shelf::Center), Some(NeedKey::Waits(pane)));
+		dock(&mut app, body);
+		assert_eq!(app.inbox.root, root, "mounting the same sidebar retains its live cards");
+	}
+
+	#[test]
+	fn docking_retires_the_popover_and_undocking_restores_normal_popover_use() {
+		let mut app = app(Layout::Tiles, TabOrientation::Horizontal);
+		open(&mut app, Select::First);
+		let old = app.inbox.root;
+		let body = {
+			let ui = &mut app.ui;
+			let parent = ui.body();
+			ui!(retain ui, parent => <div/>)
+		};
+		dock(&mut app, body);
+		let root = app.inbox.root;
+		closed(&mut app, old);
+		assert!(is_open(&app), "an old popover dismissal cannot close the sidebar");
+		assert_eq!(app.inbox.root, root);
+		assert!(app.inbox.popover.is_none());
+		close(&mut app);
+		assert!(is_open(&app), "popover close must not orphan the docked Center");
+		toggle(&mut app);
+		assert_eq!(
+			app.inbox.root, root,
+			"the bell focuses the docked Center instead of duplicating it"
+		);
+
+		undock(&mut app, body);
+		assert!(!is_open(&app));
+		assert!(needs_host(&app).is_none());
+		assert!(!app.ui.contains(root));
+		assert!(app.ui.contains(body), "the sidebar owns its body");
+		app.ui.remove(body);
+		open(&mut app, Select::First);
+		assert!(app.inbox.popover.is_some());
+		assert!(!app.ui.query_all("#inbox .tn-ib-close").unwrap().is_empty());
+		closed(&mut app, old);
+		assert!(is_open(&app), "a stale dismissal cannot close a later popover either");
+		close(&mut app);
+		assert!(!is_open(&app));
 	}
 
 	#[test]

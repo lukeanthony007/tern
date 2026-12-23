@@ -523,8 +523,9 @@ pub struct TreeView {
 }
 
 struct Desktop {
-	set_open: fn(&mut Tern, bool),
-	menu:     fn(&mut Tern, NodeId),
+	set_open:     fn(&mut Tern, bool),
+	menu:         fn(&mut Tern, NodeId),
+	show_changes: Option<fn(&mut Tern) -> bool>,
 }
 
 /// Installs the desktop shell's actions without coupling the native tree to its
@@ -533,8 +534,14 @@ pub(in crate::view) fn desktop(
 	app: &mut Tern,
 	set_open: fn(&mut Tern, bool),
 	menu: fn(&mut Tern, NodeId),
+	show_changes: Option<fn(&mut Tern) -> bool>,
 ) {
-	app.tree.desktop = Some(Desktop { set_open, menu });
+	app.tree.desktop = Some(Desktop { set_open, menu, show_changes });
+}
+
+/// Return the tree and its Git tabs to stock navigation on desktop teardown.
+pub(in crate::view) fn leave_desktop(app: &mut Tern) {
+	app.tree.desktop = None;
 }
 
 /// Keeps the native component alive before removing its sidebar ancestors.
@@ -551,6 +558,14 @@ pub(in crate::view) fn embed(app: &mut Tern, host: NodeId) {
 	if mounted(app) {
 		app.ui.append(host, app.tree.root);
 	}
+}
+
+/// The desktop assigned Changes independently of the Explorer's legacy tabs.
+pub(in crate::view) fn changes_sidebar(app: &Tern) -> bool {
+	app.tree
+		.desktop
+		.as_ref()
+		.is_some_and(|desktop| desktop.show_changes.is_some())
 }
 
 fn embedded(app: &Tern) -> bool {
@@ -662,6 +677,11 @@ pub fn in_repo(app: &Tern) -> bool {
 /// checkout.
 pub fn tab(app: &Tern) -> FilesTab {
 	let chosen = app.session.files.tab;
+	// Changes has its own desktop placement. A saved legacy selection must
+	// not replace the Explorer tree with an empty tab.
+	if super::git::changes::independent(app) && chosen == FilesTab::Changes {
+		return FilesTab::Files;
+	}
 	if chosen == FilesTab::Files || in_repo(app) {
 		chosen
 	} else {
@@ -692,6 +712,19 @@ fn schedule_flush(app: &mut Tern) {
 
 /// Shows the pane on `tab`, keeping the choice.
 pub fn show_tab(app: &mut Tern, tab: FilesTab) {
+	if tab == FilesTab::Changes
+		&& !super::phone::on(app)
+		&& let Some(show_changes) = app
+			.tree
+			.desktop
+			.as_ref()
+			.and_then(|desktop| desktop.show_changes)
+	{
+		if show_changes(app) {
+			app.render();
+			return;
+		}
+	}
 	set_open(app, true);
 	if app.session.files.tab != tab {
 		filetree::set_tab(&mut app.session, tab);
@@ -914,6 +947,13 @@ pub fn focus(app: &mut Tern) {
 /// Changes, Focus Branches & Tags).
 pub fn focus_on(app: &mut Tern, tab: FilesTab) {
 	show_tab(app, tab);
+	if tab == FilesTab::Changes && super::git::changes::independent(app) && !super::phone::on(app) {
+		let host = super::git::changes::host(app);
+		if app.ui.contains(host) {
+			app.ui.focus(host);
+		}
+		return;
+	}
 	if shows(app) {
 		focus_tab(app);
 	}
