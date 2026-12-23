@@ -364,6 +364,56 @@ mod tests {
 	}
 
 	#[test]
+	fn desktop_ctrl_scroll_zooms_the_selected_pane_never_the_frame() {
+		use stencil_ui::{InputEvent, Modifiers, ScrollPhase};
+
+		let settings = Settings {
+			layout: Layout::Tiles,
+			surfaces: crate::settings::surfaces::read(desktop_spec()).unwrap(),
+			..Settings::default()
+		};
+		let mut app = Tern::new(Session::new(settings, "/tmp".into(), true));
+		let left = app.session.focus_id().unwrap();
+		app.session.split(crate::layout::Axis::Row);
+		let selected = app.session.focus_id().unwrap();
+		app.ui.set_viewport(1200.0, 800.0, 1.0);
+		app.render();
+		app.ui.update(1000.0);
+		let frame = app.session.settings.ui_size();
+		let center = |id| app.ui.rect(app.stage.pane_root(id).unwrap()).raw().center();
+		let other = center(left);
+		let pane = center(selected);
+		let mut check = |event, expected| {
+			app.ui.handle_input(event);
+			app.drain_deferred();
+			assert_eq!(app.session.settings.ui_size(), frame);
+			assert_eq!(app.session.focus_id(), Some(selected));
+			assert_eq!(app.session.pane(left).unwrap().content_percent(), 100);
+			assert_eq!(app.session.pane(selected).unwrap().content_percent(), expected);
+		};
+		let wheel = |x, y, dx, dy, primary, shift| InputEvent::Wheel {
+			x,
+			y,
+			dx,
+			dy,
+			precise: true,
+			phase: ScrollPhase::None,
+			momentum: ScrollPhase::None,
+			mods: Modifiers { primary, shift, ..Default::default() },
+		};
+		check(wheel(pane.x, pane.y, 0.0, -100.0, true, false), 110);
+		check(wheel(pane.x, pane.y, 0.0, 100.0, true, true), 100);
+		check(wheel(40.0, 200.0, 0.0, -100.0, true, true), 110);
+		check(wheel(other.x, other.y, 100.0, 0.0, true, true), 100);
+		check(wheel(pane.x, pane.y, 0.0, -10.0, true, false), 111);
+		check(wheel(pane.x, pane.y, 0.0, 100.0, false, false), 111);
+		let notch = |x, y, scale| InputEvent::Magnify { x, y, scale, phase: ScrollPhase::None };
+		check(notch(40.0, 200.0, 1.1), 125);
+		check(notch(pane.x, pane.y, 0.9), 110);
+		check(notch(other.x, other.y, 0.9), 100);
+	}
+
+	#[test]
 	fn workspace_placements_reserve_only_tiled_space_and_preserve_focus() {
 		let mut spec = desktop_spec();
 		spec[0]["frame"]["left"]["placement"] = "tile".into();
