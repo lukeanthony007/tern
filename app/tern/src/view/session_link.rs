@@ -187,9 +187,13 @@ fn link_of(app: &Tern, id: u64) -> Option<Link> {
 /// Copies the link to the active tab's omp session ([`tab_pane`]): the
 /// link as text, and a link named after the chat as HTML; a toast says so.
 pub fn copy(app: &mut Tern) {
-	let Some(id) = tab_pane(app) else {
-		return;
-	};
+	if let Some(id) = tab_pane(app) {
+		copy_pane(app, id);
+	}
+}
+
+/// Copies a specific chat's link without activating its pane or tab.
+pub(super) fn copy_pane(app: &mut Tern, id: u64) {
 	let Some(link) = link_of(app, id) else {
 		return;
 	};

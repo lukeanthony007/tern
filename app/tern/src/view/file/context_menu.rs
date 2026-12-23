@@ -186,7 +186,7 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 			}
 			// Without a selection, Send to Agent sends the file.
 			let [own, close] = tail(&*app, !*selection);
-			(groups([link, edits, code, own, close]), None)
+			(menus::groups([link, edits, code, own, close]), None)
 		},
 		MenuContext::Hex { selection } => {
 			let mut edits = Vec::new();
@@ -206,7 +206,7 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 			));
 			edits.push(item(Command::GoToLine));
 			let [own, close] = tail(&*app, false);
-			(groups([edits, own, close]), None)
+			(menus::groups([edits, own, close]), None)
 		},
 		MenuContext::Image { pixel } => {
 			let mut edits = vec![edit(
@@ -225,7 +225,7 @@ pub fn menu(app: &mut Tern, id: u64, x: f32, y: f32, at: &MenuContext) {
 			}
 			edits.push(item(Command::SaveAs));
 			let [own, close] = tail(&*app, false);
-			(groups([edits, own, close]), None)
+			(menus::groups([edits, own, close]), None)
 		},
 		MenuContext::Block => (block_items(app, id), None),
 		MenuContext::Folder(i) => (folder_items(app, id, *i), None),
@@ -296,7 +296,7 @@ fn more_items(
 				.collect(),
 		);
 	}
-	groups(parts)
+	menus::groups(parts)
 }
 
 /// File block `id`'s own menu, from its header or its toolbar (VS Code's
@@ -329,7 +329,7 @@ pub(super) fn block_items(app: &Tern, id: u64) -> Vec<MenuItem> {
 		);
 	}
 	place.extend(menus::layout_items(app));
-	groups([save, own, place, vec![menus::close_item()]])
+	menus::groups([save, own, place, vec![menus::close_item()]])
 }
 
 /// The rows about `file`, block `id`'s, in its menus: Copy Path ›
@@ -475,23 +475,7 @@ pub(super) fn folder_items(app: &mut Tern, id: u64, i: usize) -> Vec<MenuItem> {
 				crate::view::defer(doc, move |app| crate::view::files::open_dir(app, &folder));
 			}),
 	);
-	groups([shell, places])
-}
-
-/// `parts` as one menu's rows: a separator between two groups, none for an
-/// empty one.
-pub(in crate::view) fn groups(parts: impl IntoIterator<Item = Vec<MenuItem>>) -> Vec<MenuItem> {
-	let mut items = Vec::new();
-	for part in parts {
-		if part.is_empty() {
-			continue;
-		}
-		if !items.is_empty() {
-			items.push(MenuItem::separator());
-		}
-		items.extend(part);
-	}
-	items
+	menus::groups([shell, places])
 }
 
 /// Row `label` with icon `icon` running file action `what` on block `id`,

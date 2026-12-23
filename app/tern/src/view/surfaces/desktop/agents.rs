@@ -8,6 +8,8 @@
 //! The rows follow screen output (a status or title change), so the model
 //! is compared before patching: an unchanged list patches nothing.
 
+mod menu;
+
 use stencil_hash::HashSet;
 use stencil_i18n::tr;
 use stencil_ui::{NodeId, ui};
@@ -28,6 +30,7 @@ use crate::{
 pub(super) fn mount(app: &mut Tern, body: NodeId) {
 	let list = components::node(&mut app.ui, body, "ws-ag-list");
 	app.ui.set_state(list, Folded::default());
+	menu::attach(app, body, list);
 	app.ui.on_action::<Pick>(list, move |doc, pick| {
 		match pick {
 			Pick::Fold(key) => {
@@ -122,6 +125,7 @@ impl Reaction for List {
 				for g in &groups, key = g.key.clone() {
 					<div class="ws-ag-group" class:folded={g.folded}>
 						<button class="ws-ag-head" aria-expanded={if g.folded { "false" } else { "true" }}
+							data-agent-pane={g.rows[0].pane.to_string()}
 							on:click={Pick::Fold(g.key.clone())}>
 							<span>{g.name.as_str()}</span><i:chev/>
 						</button>
@@ -129,6 +133,7 @@ impl Reaction for List {
 							<div class="ws-ag-in">
 								for r in &g.rows, key = r.pane {
 									<button class="ws-ag-row" aria-current={r.here.then_some("true")}
+										data-agent-pane={r.pane.to_string()}
 										aria-description={r.status.as_deref()} title={r.full.as_deref()}
 										on:click={Pick::Go(r.pane)}>
 										if let Some(glyph) = &r.glyph {
@@ -224,7 +229,7 @@ fn folder(s: &Session, p: &Pane) -> (String, String) {
 	let host = hosts::host_of(p.id);
 	if place.icon == Icon::Tree {
 		let project = place.label.split('/').next().unwrap_or_default().to_owned();
-		return (format!("{host}\0{project}"), project);
+		return (format!("{host}\0{}", group_dir(s, p).display()), project);
 	}
 	let name = place
 		.label
@@ -236,9 +241,25 @@ fn folder(s: &Session, p: &Pane) -> (String, String) {
 	(format!("{host}\0{}", p.dir.path.display()), name)
 }
 
+/// A linked checkout's heading refers to the primary project, while an
+/// individual agent's menu always refers to that agent's actual directory.
+fn group_dir<'a>(s: &'a Session, p: &'a Pane) -> &'a std::path::Path {
+	s.checkout(p)
+		.and_then(|git| git.worktree.as_ref())
+		.map_or(&p.dir.path, |tree| &tree.primary)
+}
+
+/// The menu restores the old grid when it dismisses. Release it before
+/// navigating so its queued FocusIn cannot reclaim the tab we just left.
+fn leave_sidebar(app: &mut Tern) {
+	super::placement::restore(app);
+	app.ui.blur();
+}
+
 /// Goes to pane `pane`, switching tab and session.
 fn go(app: &mut Tern, pane: u64) {
+	leave_sidebar(app);
 	app.session.focus(pane);
-	stage::focus_grid(app);
 	app.render();
+	stage::focus_grid(app);
 }

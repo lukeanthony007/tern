@@ -1198,7 +1198,7 @@ impl Session {
 
 	/// What pane `pane`'s directory shows as a git checkout, when it is
 	/// known and [`Self::reads_here`].
-	fn checkout(&self, pane: &Pane) -> Option<&crate::gitinfo::Checkout> {
+	pub(crate) fn checkout(&self, pane: &Pane) -> Option<&crate::gitinfo::Checkout> {
 		Self::reads_here(pane)
 			.then(|| self.git.get(&pane.dir.path))
 			.flatten()
@@ -2088,6 +2088,15 @@ impl Session {
 	/// Opens a tab with one pane starting in `cwd`.
 	pub fn new_tab_in(&mut self, cwd: PathBuf) {
 		self.open_tab(self.space, cwd);
+	}
+
+	/// Opens a specific kind of block in the chosen session and folder, not
+	/// the current tab's directory or the default new-tab block.
+	pub(crate) fn new_block_tab_in(&mut self, space: u64, cwd: PathBuf, kind: BlockKind) {
+		if self.space != space {
+			self.switch_space(space);
+		}
+		self.open_tab_running(space, cwd, self.command(kind));
 	}
 
 	/// Opens a tab in space `space` (on its host) with what

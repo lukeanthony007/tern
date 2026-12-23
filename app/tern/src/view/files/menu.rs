@@ -2,8 +2,6 @@
 //! ([`crate::view::menus`]): a row's (file, folder or several items), the
 //! empty area's and the header ⋯ button's (with Sort By).
 
-use std::rc::Rc;
-
 use stencil_kit::MenuItem;
 use stencil_ui::NodeId;
 use tern_icons::Icon;
@@ -17,7 +15,10 @@ use crate::{
 	filetree::{self, RootKey},
 	session::hosts,
 	settings::{FileTreeSettings, FilesSort},
-	view::{commands::Command, menus},
+	view::{
+		commands::Command,
+		menus::{self, button, row},
+	},
 };
 
 /// What the menu's rows act on.
@@ -29,37 +30,6 @@ enum Target {
 	Folder,
 	/// Several entries (`true`: all files).
 	Many(bool),
-}
-
-/// Row `label` with icon `icon` and the chord `keys` as keybinds spell it
-/// (`alt+cmd+enter`; empty: none), running `run`.
-fn row(label: &str, icon: Icon, keys: &str, run: impl Fn(&mut Tern) + 'static) -> MenuItem {
-	let run = Rc::new(run);
-	let row = MenuItem::new(label).lead(icon).on_click(move |doc| {
-		let run = run.clone();
-		crate::view::defer(doc, move |app| run(app));
-	});
-	if keys.is_empty() {
-		row
-	} else {
-		row.sub(menus::spelled(keys))
-	}
-}
-
-/// A button of an [`menus::icon_row`]: icon `icon`, named `label` with the
-/// chord `keys` as keybinds spell it (empty: none), running `run`.
-fn button(
-	label: &str,
-	icon: Icon,
-	keys: &str,
-	run: impl Fn(&mut Tern) + 'static,
-) -> menus::RowButton {
-	let title = if keys.is_empty() {
-		label.to_owned()
-	} else {
-		format!("{label}  {}", crate::view::keymap::chord_label(keys))
-	};
-	menus::RowButton { icon, title, on: false, run: Rc::new(run) }
 }
 
 /// Copy Path › (`Paths` for several entries): absolute, relative to the
@@ -371,7 +341,7 @@ pub fn rows(app: &mut Tern, x: f32, y: f32) {
 		)
 		.danger(),
 	];
-	let items = super::file::groups([head, folder, hand, edit, trash]);
+	let items = menus::groups([head, folder, hand, edit, trash]);
 	menus::open_at(app, x, y, items);
 }
 
@@ -511,7 +481,7 @@ fn general(app: &Tern) -> Vec<MenuItem> {
 			|app| ops::upload_files(app, false),
 		));
 	}
-	super::file::groups([make, tree, view, place])
+	menus::groups([make, tree, view, place])
 }
 
 /// Sort By: the keys, then the direction (none for a manual order). Picking

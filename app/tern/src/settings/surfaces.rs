@@ -268,39 +268,111 @@ pub enum Tool {
 	SidebarRight,
 }
 
+/// Sidebar menus carry action ids, never shell commands or pane ids. Each
+/// target supplies the pane, folder or list under the pointer at invocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidebarAction {
+	/// Switch to the chosen pane, even in another session.
+	Open,
+	/// Rename the tab dedicated to this agent.
+	RenameTab,
+	/// Start the configured agent in the target directory.
+	NewAgent,
+	/// Start a shell in the target directory.
+	NewTerminal,
+	/// Copy the full title, not its abbreviated row label.
+	CopyTitle,
+	/// Copy the agent's directory or the group's project root.
+	CopyPath,
+	/// Copy a link to a running chat.
+	CopyLink,
+	/// Request a guarded close of just this pane.
+	Close,
+	/// Toggle the selected folder's disclosure.
+	ToggleGroup,
+	/// Create a session.
+	NewWorkspace,
+	/// Fold every folder in this list.
+	CollapseAll,
+	/// Unfold every folder in this list.
+	ExpandAll,
+}
+
+/// Each inner list is a group of rows. Empty menus disable that target.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct SidebarMenus {
+	/// An individual agent row.
+	pub agent:       Vec<Vec<SidebarAction>>,
+	/// A folder heading, including a folded one.
+	pub agent_group: Vec<Vec<SidebarAction>>,
+	/// The rest of the Agents list, even when empty.
+	pub agents:      Vec<Vec<SidebarAction>>,
+}
+
+impl SidebarMenus {
+	fn valid(&self) -> bool {
+		use SidebarAction::{
+			Close, CollapseAll, CopyLink, CopyPath, CopyTitle, ExpandAll, NewAgent, NewTerminal,
+			NewWorkspace, Open, RenameTab, ToggleGroup,
+		};
+		fn valid(groups: &[Vec<SidebarAction>], allowed: &[SidebarAction]) -> bool {
+			let mut seen = stencil_hash::HashSet::default();
+			groups
+				.iter()
+				.all(|g| !g.is_empty() && g.iter().all(|id| allowed.contains(id) && seen.insert(id)))
+		}
+		valid(&self.agent, &[
+			Open,
+			RenameTab,
+			NewAgent,
+			NewTerminal,
+			CopyTitle,
+			CopyPath,
+			CopyLink,
+			Close,
+		]) && valid(&self.agent_group, &[ToggleGroup, NewAgent, NewTerminal, CopyPath])
+			&& valid(&self.agents, &[NewAgent, NewWorkspace, CollapseAll, ExpandAll])
+	}
+}
+
 /// Logical lengths from the selected wide layout, before interface zoom.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Desktop {
 	/// Initial left column.
-	pub left:        Sidebar,
+	pub left:          Sidebar,
 	/// Initial right column.
-	pub right:       Sidebar,
+	pub right:         Sidebar,
 	/// Custom views available to the two edges.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub panels:      Vec<Panel>,
+	pub panels:        Vec<Panel>,
+	/// Context menus follow the view when it moves to the opposite side.
+	#[serde(default, rename = "sidebarMenus", skip_serializing_if = "Option::is_none")]
+	pub sidebar_menus: Option<Box<SidebarMenus>>,
 	/// Native changes relative to the declared sides. The original widths remain
 	/// the reset targets.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub saved:       Option<[Sidebar; 2]>,
+	pub saved:         Option<[Sidebar; 2]>,
 	/// Inset above the title row.
-	pub top:         u8,
+	pub top:           u8,
 	/// Title row height.
-	pub thickness:   u8,
+	pub thickness:     u8,
 	/// Square button size.
-	pub controls:    u8,
+	pub controls:      u8,
 	/// Button glyph size.
-	pub icon:        u8,
+	pub icon:          u8,
 	/// Separation between docked surfaces.
-	pub gap:         u8,
+	pub gap:           u8,
 	/// Padding at either end of the title row.
-	pub bar_inset:   u8,
+	pub bar_inset:     u8,
 	/// Trailing controls in reading order.
-	pub end:         Vec<Tool>,
+	pub end:           Vec<Tool>,
 	/// Window shade, in percent.
-	pub shade:       u8,
+	pub shade:         u8,
 	/// Pane shade, in percent.
-	pub block_shade: u8,
+	pub block_shade:   u8,
 }
 
 impl Desktop {
@@ -339,7 +411,11 @@ impl Desktop {
 			return false;
 		};
 		let mut names = stencil_hash::HashSet::default();
-		if self.panels.len() > 32
+		if self
+			.sidebar_menus
+			.as_ref()
+			.is_some_and(|menus| !menus.valid())
+			|| self.panels.len() > 32
 			|| !self.panels.iter().all(|panel| {
 				identifier(&panel.id)
 					&& names.insert(panel.id.as_str())

@@ -412,6 +412,58 @@ pub const fn editing(app: &Tern) -> bool {
 	app.menus.rename.is_some()
 }
 
+/// Row `label` with icon `icon` and the chord `keys` as keybinds spell it
+/// (`alt+cmd+enter`; empty: none), running `run`.
+pub(in crate::view) fn row(
+	label: &str,
+	icon: Icon,
+	keys: &str,
+	run: impl Fn(&mut Tern) + 'static,
+) -> MenuItem {
+	let run = Rc::new(run);
+	let row = MenuItem::new(label).lead(icon).on_click(move |doc| {
+		let run = run.clone();
+		crate::view::defer(doc, move |app| run(app));
+	});
+	if keys.is_empty() {
+		row
+	} else {
+		row.sub(spelled(keys))
+	}
+}
+
+/// A button of an [`icon_row`]: icon `icon`, named `label` with the chord
+/// `keys` as keybinds spell it (empty: none), running `run`.
+pub(in crate::view) fn button(
+	label: &str,
+	icon: Icon,
+	keys: &str,
+	run: impl Fn(&mut Tern) + 'static,
+) -> RowButton {
+	let title = if keys.is_empty() {
+		label.to_owned()
+	} else {
+		format!("{label}  {}", crate::view::keymap::chord_label(keys))
+	};
+	RowButton { icon, title, on: false, run: Rc::new(run) }
+}
+
+/// `parts` as one menu's rows: a separator between two groups, none for an
+/// empty one.
+pub(in crate::view) fn groups(parts: impl IntoIterator<Item = Vec<MenuItem>>) -> Vec<MenuItem> {
+	let mut items = Vec::new();
+	for part in parts {
+		if part.is_empty() {
+			continue;
+		}
+		if !items.is_empty() {
+			items.push(MenuItem::separator());
+		}
+		items.extend(part);
+	}
+	items
+}
+
 /// A menu item running `command`, with its icon and shortcut.
 pub(super) fn item(command: Command) -> MenuItem {
 	MenuItem::new(command.label())
@@ -1723,7 +1775,7 @@ pub fn rename(app: &mut Tern) {
 /// Opens the shared rename field for a tab, active or not, at its card,
 /// offering the name Tidy tab title would give it
 /// ([`crate::session::Session::tidy_name`]) when that is another.
-fn rename_tab(app: &mut Tern, id: u64, anchor: NodeId) {
+pub(super) fn rename_tab(app: &mut Tern, id: u64, anchor: NodeId) {
 	close(app);
 	let Some(tab) = app.session.tab_by_id(id) else {
 		return;

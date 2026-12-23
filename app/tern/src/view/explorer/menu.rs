@@ -217,7 +217,7 @@ pub fn show_entry_menu(app: &mut Tern, pane_id: u64, entry: EntryItem, x: f32, y
 		}),
 	];
 
-	let items = crate::view::file::groups([open, places, edit, trash]);
+	let items = menus::groups([open, places, edit, trash]);
 	menus::open_at(app, x, y, items);
 }
 
@@ -354,7 +354,7 @@ pub fn show_background_menu(app: &mut Tern, pane_id: u64, x: f32, y: f32) {
 			}),
 	];
 
-	let items = crate::view::file::groups([make, history, places, refresh]);
+	let items = menus::groups([make, history, places, refresh]);
 	menus::open_at(app, x, y, items);
 }
 
