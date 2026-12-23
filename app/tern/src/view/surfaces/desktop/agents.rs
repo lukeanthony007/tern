@@ -15,9 +15,10 @@ use stencil_i18n::tr;
 use stencil_ui::{NodeId, ui};
 use tern_icons::Icon;
 
-use super::super::{actions, components};
+use super::super::components;
 use crate::{
 	session::{Pane, Session, hosts, mark::Glyph},
+	settings::BlockKind,
 	view::{
 		Tern,
 		deck::{self, Mark},
@@ -46,9 +47,34 @@ pub(super) fn mount(app: &mut Tern, body: NodeId) {
 		true
 	});
 	reactive::install::<List>(&mut app.ui, list, ());
-	let foot = components::node(&mut app.ui, body, "ws-ag-foot");
-	let host = components::node(&mut app.ui, foot, "su-command su-leaf");
-	actions::button(app, host, "new_session", Some("New workspace"));
+	ui!(retain &mut app.ui, body =>
+		<div class="ws-ag-foot">
+			<button class="su-button" aria-haspopup="dialog"
+				on:click={|doc, _| crate::view::defer(doc, new_workspace)}>
+				<i:plus/><span>"New workspace"</span>
+			</button>
+		</div>
+	);
+}
+
+/// A workspace in the Agents list is a directory, not a Tern session.
+fn new_workspace(app: &mut Tern) {
+	crate::view::picker::new_workspace(app, |app, space, folder| {
+		if app.session.settings.agent_command.trim().is_empty() {
+			stencil_kit::toast_level(
+				&mut app.ui,
+				stencil_kit::ToastLevel::Error,
+				"No agent configured",
+				"Set the agent command in Settings first.",
+			);
+			return;
+		}
+		leave_sidebar(app);
+		app.session
+			.new_block_tab_in(space, folder, BlockKind::Agent);
+		app.render();
+		stage::focus_grid(app);
+	});
 }
 
 /// The folders whose groups are folded, by group key.
@@ -177,16 +203,10 @@ fn groups(s: &Session, folded: Option<&HashSet<String>>) -> Vec<Group> {
 			status: mark.map(Mark::sentence),
 			here: here == Some(p.id),
 		};
-		let (key, mut name) = folder(s, p);
+		let (key, name) = folder(s, p);
 		match groups.iter_mut().find(|g| g.key == key) {
 			Some(group) => group.rows.push(row),
 			None => {
-				if s.spans_hosts()
-					&& let Some(host) = s.host(hosts::host_of(p.id))
-				{
-					name.push_str(" · ");
-					name.push_str(&host.name);
-				}
 				groups.push(Group {
 					folded: folded.is_some_and(|keys| keys.contains(&key)),
 					key,

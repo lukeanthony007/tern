@@ -1,7 +1,7 @@
 //! A context menu is about the pressed agent, not the current tab.
 
 use stencil_harness::{Session, Viewport};
-use tern::view::Tern;
+use tern::view::{Tern, picker};
 
 fn run(session: &mut Session<Tern>, line: &str) {
 	session
@@ -19,6 +19,74 @@ fn desktop(menus: serde_json::Value) -> String {
 		"sidebarMenus":menus
 	}}]);
 	format!("surfaces {surfaces}")
+}
+
+#[test]
+fn new_workspace_picks_a_folder_before_starting_an_agent_in_the_current_session() {
+	let dir = tempfile::tempdir().expect("shots");
+	let projects = dir.path().join("projects");
+	let chosen = projects.join("style");
+	std::fs::create_dir_all(&chosen).unwrap();
+	std::fs::write(projects.join("style.txt"), "").unwrap();
+	let mut session = Session::<Tern>::new(Vec::new()).expect("a GPU and a boot");
+	let viewport = Viewport { width: 1200.0, height: 750.0, scale: 1.0 };
+	session
+		.open("workspace", dir.path().to_owned(), viewport, false, "")
+		.expect("tern boots");
+	run(&mut session, "ready");
+	run(&mut session, "layout tiles");
+	let config = desktop(serde_json::json!({"agents":[["newWorkspace"]]}));
+	run(&mut session, &config);
+	run(&mut session, "wait 300");
+	let s = &mut session.app().session;
+	s.settings.start_folder = projects.to_string_lossy().into_owned();
+	s.settings.agent_command = String::from("cat");
+	let space = s.space;
+	let original = s.focus_id();
+	let tabs = s.tabs.len();
+	let spaces = s.spaces.len();
+
+	run(&mut session, r#"click ".ws-ag-foot .su-button""#);
+	run(&mut session, "wait 250");
+	let state = picker::state(session.app()).expect("folder picker");
+	assert_eq!(state["mode"], "new-workspace");
+	assert_eq!(state["dir"], tern::session::display_path(&projects));
+	assert_eq!(session.app().session.tabs.len(), tabs);
+	run(&mut session, "key Escape");
+	run(&mut session, "wait 250");
+	assert!(!picker::is_open(session.app()));
+	let s = &session.app().session;
+	assert_eq!(
+		(s.space, s.spaces.len(), s.tabs.len(), s.focus_id()),
+		(space, spaces, tabs, original)
+	);
+
+	run(&mut session, r#"click ".ws-ag-foot" right"#);
+	run(&mut session, r#"click ".pop > .mi""#);
+	run(&mut session, "wait 250");
+	assert_eq!(picker::state(session.app()).unwrap()["mode"], "new-workspace");
+	run(&mut session, r#"type "style""#);
+	run(&mut session, "wait 250");
+	assert_eq!(picker::state(session.app()).unwrap()["rows"], 1, "folders only");
+	run(&mut session, "key Enter");
+	run(&mut session, "wait 350");
+	assert!(!picker::is_open(session.app()));
+	let s = &session.app().session;
+	assert_eq!((s.space, s.spaces.len(), s.tabs.len()), (space, spaces, tabs + 1));
+	assert_ne!(s.focus_id(), original);
+	let pane = s.focused().expect("new tab");
+	assert!(pane.is_agent());
+	assert_eq!(pane.agent.command.as_deref(), Some("cat"));
+	assert_eq!(pane.dir.path, chosen);
+
+	// Merely adding another machine used to append a host suffix to local
+	// folders too.
+	run(&mut session, "remote loopback me@devbox");
+	run(&mut session, "wait 300");
+	let app = session.app();
+	assert!(app.session.spans_hosts());
+	let heading = app.ui.query_all(".ws-ag-head span").unwrap()[0];
+	assert_eq!(app.ui.text_content(heading), "style");
 }
 
 #[test]

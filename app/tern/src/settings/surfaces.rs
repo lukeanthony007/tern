@@ -291,7 +291,7 @@ pub enum SidebarAction {
 	Close,
 	/// Toggle the selected folder's disclosure.
 	ToggleGroup,
-	/// Create a session.
+	/// Choose a folder and open the configured agent there in a new tab.
 	NewWorkspace,
 	/// Fold every folder in this list.
 	CollapseAll,

@@ -34740,6 +34740,18 @@ vi = "trong mờ, màn hình nền lộ qua"
 zh-Hans = "半透明，可透出桌面"
 zh-Hant = "半透明，可透出桌面"
 
+[stage.picker.start_agent]
+en = "Start agent in folder"
+
+[stage.picker.start_agent_placeholder]
+en = "Choose a folder to start an agent"
+
+[stage.picker.start_agent_here]
+en = "Start agent here"
+
+[stage.picker.start_agent_tab]
+en = "start agent in new tab"
+
 [stage.picker.go_to_directory]
 en = "Go to directory"
 ar = "الانتقال إلى دليل"

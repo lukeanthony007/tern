@@ -1467,7 +1467,7 @@ impl Session {
 	/// Where a pane on this machine starts with no directory to inherit:
 	/// the start folder ([`Settings::start_folder`]) once one is set, else
 	/// where this window started (home, unless a launch named a folder).
-	fn local_home(&self) -> PathBuf {
+	pub(crate) fn local_home(&self) -> PathBuf {
 		if self.settings.start_folder.trim().is_empty() {
 			self.home.clone()
 		} else {

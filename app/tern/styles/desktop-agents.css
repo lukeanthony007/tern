@@ -5,7 +5,7 @@
    16px icon, the agent's name and, when it has one, its state as a dot in
    the deck's colors (waiting --warn, failed --bad, working --accent and
    breathing, finished --ok, the bell --accent). The pane in front of you is
-   the sidebar's lifted card. The foot carries New session as a quiet row. */
+   the sidebar's lifted card. The foot carries New workspace as a quiet row. */
 @scope (html) {
 html.lay-tiles.tn-desktop {
 	.ws-ag-list {

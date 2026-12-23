@@ -22,6 +22,10 @@
 //!   directory when it is inside it. In a pane on a remote host both browse
 //!   that host's files through its daemon ([`browse::Source`]) and name the
 //!   host in the field and the path line.
+//! - **New workspace**: the same directory-only browser, from the configured
+//!   Start folder locally or the host's home remotely. ↵ or a click starts the
+//!   configured agent in a new tab in the chosen folder, in the session and on
+//!   the host where the picker opened.
 //! - **Move agent to directory** (a click on the directory in an agent's
 //!   composer bar): the same file browser over directories, from the pane's
 //!   directory; ↵ moves the pane's agent session there (omp's `/move`,
@@ -97,7 +101,11 @@ use super::{
 use crate::{
 	browse::{self, Entry, Listing, Source},
 	layout::Axis,
-	session::{display_path, file::FileRef, hosts::HostId},
+	session::{
+		display_path,
+		file::FileRef,
+		hosts::{self, HostId},
+	},
 	settings::{Density, Layout, Material},
 };
 
@@ -344,59 +352,68 @@ struct Row {
 	deck:  Option<deck::Deck>,
 }
 
+/// A workspace launch, kept on the session and host where browsing began.
+#[derive(Clone, Copy)]
+struct Workspace {
+	space:  u64,
+	launch: fn(&mut Tern, u64, PathBuf),
+}
+
 /// The mounted picker and its state.
 #[derive(Default)]
 pub struct Picker {
 	/// `#pick`, the backdrop; `[hidden]` while closed.
-	root:     NodeId,
+	root:      NodeId,
 	/// The glass card.
-	card:     NodeId,
+	card:      NodeId,
 	/// What it picks (`None`: closed).
-	mode:     Option<Mode>,
+	mode:      Option<Mode>,
 	/// Listbox owns the rendered options and their interactions.
-	listbox:  Option<ListboxHandle>,
+	listbox:   Option<ListboxHandle>,
 	/// Content consumed by the listbox's row and empty slots.
-	content:  Rc<RefCell<ListContent>>,
+	content:   Rc<RefCell<ListContent>>,
 	/// Registered picker layer.
-	layer:    Option<AttachedPopover>,
+	layer:     Option<AttachedPopover>,
 	/// The browsed directory's children.
-	children: Vec<Entry>,
+	children:  Vec<Entry>,
 	/// Where the browsed files are.
-	source:   Source,
+	source:    Source,
 	/// The children arriving (a remote host answers later).
-	listing:  Option<Listing>,
+	listing:   Option<Listing>,
 	/// The host named on the path line (remote panes), with its separator.
-	host:     String,
+	host:      String,
 	/// The background walk under it.
-	walk:     Option<Listing>,
+	walk:      Option<Listing>,
 	/// What the walk found so far.
-	walked:   Vec<Entry>,
+	walked:    Vec<Entry>,
 	/// The walk still runs.
-	walking:  bool,
+	walking:   bool,
 	/// The browser went where a typed `..` or `~` leads: the `/` that
 	/// usually follows only ends it ([`slash`]).
-	owed:     bool,
+	owed:      bool,
 	/// Where focus was before it opened ([`super::stage::return_focus`]).
-	restore:  Option<NodeId>,
+	restore:   Option<NodeId>,
 	/// The window has glass (`html.glass`, set at boot outside headless
 	/// runs), which the solid material or an opaque surface takes off.
-	glass:    bool,
+	glass:     bool,
 	/// The window's swapchain cannot composite with the desktop (Vulkan or
 	/// OpenGL on Windows, or Direct3D 11 without DirectComposition), so
 	/// `html.glass` must stay off even when settings ask for Glass/Clear.
-	opaque:   bool,
+	opaque:    bool,
 	/// Last corrections installed on the document root.
-	colors:   crate::settings::ColorAdjustments,
+	colors:    crate::settings::ColorAdjustments,
 	/// Takes the answer to a plugin's question ([`ask`]).
-	reply:    Option<Reply>,
+	reply:     Option<Reply>,
 	/// The open host path ask.
-	asked:    Option<PathPick>,
+	asked:     Option<PathPick>,
+	/// New workspace's launch instead of Go to directory's shell tab.
+	workspace: Option<Workspace>,
 	/// The host windows Switch host window… lists.
 	#[cfg(native)]
-	windows:  Option<HostWindows>,
+	windows:   Option<HostWindows>,
 	/// The host windows Add remote host offers once the host says them.
 	#[cfg(native)]
-	offer:    Option<Offer>,
+	offer:     Option<Offer>,
 }
 
 impl Picker {
@@ -751,6 +768,59 @@ pub fn open_browse(app: &mut Tern, kind: Browse) {
 	}
 }
 
+/// Opens the directory-only browser to start an agent in a new tab.
+///
+/// The caller owns the launch and its agent-configuration guard. Browsing
+/// needs no focused pane, and keeps the original session and host even if
+/// focus changes before a folder is chosen. Cancel never calls `launch`.
+pub(super) fn new_workspace(app: &mut Tern, launch: fn(&mut Tern, u64, PathBuf)) {
+	let space = app.session.space;
+	let host = hosts::host_of(space);
+	let source = if hosts::on_this_machine(host) {
+		Source::Local
+	} else if let Some(client) = app.session.files_client(host) {
+		Source::Remote(client)
+	} else {
+		stencil_kit::toast_level(
+			&mut app.ui,
+			stencil_kit::ToastLevel::Error,
+			&tr!("stage.picker.couldn_t_browse_the_host"),
+			&tr!("stage.picker.it_isn_t_connected"),
+		);
+		return;
+	};
+	let dir = if hosts::on_this_machine(host) {
+		app.session.local_home()
+	} else {
+		source.home()
+	};
+	let name = app
+		.session
+		.host(host)
+		.filter(|h| !h.is_local())
+		.map(|h| h.name.clone());
+	let placeholder = tr!("stage.picker.start_agent_placeholder");
+	let placeholder = match &name {
+		Some(host) => tr!(
+			"stage.picker.on",
+			placeholder = AsRef::<str>::as_ref(&placeholder),
+			host = AsRef::<str>::as_ref(host),
+		),
+		None => tr!("stage.picker.local_placeholder", placeholder = &placeholder),
+	};
+	let mode = Mode::Browse { kind: Browse::Goto, dir: dir.clone(), origin: dir, pane: 0 };
+	open(app, mode, Icon::FolderPlus, &tr!("stage.picker.start_agent"), &placeholder);
+	app.picker.workspace = Some(Workspace { space, launch });
+	app.picker.source = source;
+	app.picker.host = name.map_or_default(|h| format!("{h}:"));
+	legend(app, &[
+		(&["/"], &tr!("stage.picker.open_folder")),
+		(&["⌫"], &tr!("stage.picker.hint_up")),
+		(&["↵"], &tr!("stage.picker.start_agent_tab")),
+	]);
+	enter_dir(app, None);
+}
+
 /// Opens Move pane to tab for the focused pane.
 pub fn open_move(app: &mut Tern) {
 	let Some(pane) = app.session.focus_id() else {
@@ -1100,6 +1170,7 @@ fn open(app: &mut Tern, mode: Mode, icon: Icon, label: &str, placeholder: &str) 
 	p.restore = restore;
 	let list = p.list().root;
 	p.mode = Some(mode);
+	p.workspace = None;
 	p.walk = None;
 	p.listing = None;
 	p.source = Source::Local;
@@ -1178,6 +1249,7 @@ fn dismiss(app: &mut Tern) {
 		return;
 	}
 	let root = app.picker.root;
+	app.picker.workspace = None;
 	if let Some(layer) = app.picker.layer.take() {
 		layer.close(&mut app.ui);
 	}
@@ -1300,6 +1372,9 @@ pub fn state(app: &Tern) -> Option<serde_json::Value> {
 	let (kind, dir) = match mode {
 		Mode::Style(_) => ("style", None),
 		Mode::Language(_) => ("language", None),
+		Mode::Browse { kind: Browse::Goto, dir, .. } if p.workspace.is_some() => {
+			("new-workspace", Some(display_path(dir)))
+		},
 		Mode::Browse { kind: Browse::Goto, dir, .. } => ("goto", Some(display_path(dir))),
 		Mode::Browse { kind: Browse::Insert, dir, .. } => ("insert", Some(display_path(dir))),
 		Mode::Browse { kind: Browse::MoveSession, dir, .. } => ("move-dir", Some(display_path(dir))),
@@ -1681,6 +1756,7 @@ fn browse_rows(p: &Picker, kind: Browse, dir: &Path, query: &str) -> Vec<Row> {
 	});
 	if query.is_empty() || save.is_some() {
 		let here = match kind {
+			Browse::Goto if p.workspace.is_some() => Some(tr!("stage.picker.start_agent_here")),
 			Browse::Goto => Some(tr!("stage.picker.open_here")),
 			Browse::Insert => Some(tr!("stage.picker.current_directory")),
 			Browse::MoveSession => Some(tr!("stage.picker.move_here")),
@@ -2556,6 +2632,22 @@ fn choose(app: &mut Tern, i: usize, split: bool) {
 		(Mode::Browse { .. }, Pick::Up) => up(app),
 		(Mode::Browse { kind: Browse::Pick, dir, .. }, pick) => choose_path(app, &dir, pick),
 		(Mode::Browse { kind, dir, origin, pane }, pick) => {
+			if let Some(workspace) = app.picker.workspace {
+				let folder = match pick {
+					Pick::Here => dir,
+					Pick::Entry(entry) if entry.dir => dir.join(&entry.rel),
+					_ => return,
+				};
+				let host = hosts::host_of(workspace.space);
+				if app.session.space_of(workspace.space).is_none()
+					|| (!hosts::on_this_machine(host) && app.session.files_client(host).is_none())
+				{
+					return;
+				}
+				dismiss(app);
+				(workspace.launch)(app, workspace.space, folder);
+				return;
+			}
 			let (target, folder) = match &pick {
 				Pick::Entry(e) if e.dir => (dir.join(&e.rel), dir.join(&e.rel)),
 				Pick::Entry(e) => {

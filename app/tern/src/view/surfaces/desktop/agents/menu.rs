@@ -180,9 +180,16 @@ fn entry(
 }
 
 fn area(list: NodeId, groups: &[super::Group], action: Action) -> Option<MenuItem> {
-	let (label, command) = match action {
-		Action::NewAgent => ("New Agent", Command::NewAgentBlock),
-		Action::NewWorkspace => ("New Workspace", Command::NewSession),
+	Some(match action {
+		Action::NewAgent => {
+			let command = Command::NewAgentBlock;
+			menus::row("New Agent", command.icon(), "", move |app| {
+				leave_sidebar(app);
+				command.run(app);
+			})
+			.sub(menus::keycaps(command))
+		},
+		Action::NewWorkspace => menus::row("New Workspace…", Icon::Plus, "", super::new_workspace),
 		Action::CollapseAll | Action::ExpandAll => {
 			let collapse = action == Action::CollapseAll;
 			if groups.iter().all(|group| group.folded == collapse) {
@@ -193,7 +200,7 @@ fn area(list: NodeId, groups: &[super::Group], action: Action) -> Option<MenuIte
 			} else {
 				("Expand All", Icon::Unfold)
 			};
-			return Some(menus::row(label, icon, "", move |app| {
+			menus::row(label, icon, "", move |app| {
 				let Some(Shown(groups)) = app.ui.state::<Shown>(list) else {
 					return;
 				};
@@ -203,15 +210,8 @@ fn area(list: NodeId, groups: &[super::Group], action: Action) -> Option<MenuIte
 				}
 				app.ui.set_state(list, folded);
 				app.ui.invalidate(list);
-			}));
+			})
 		},
 		_ => return None,
-	};
-	Some(
-		menus::row(label, command.icon(), "", move |app| {
-			leave_sidebar(app);
-			command.run(app);
-		})
-		.sub(menus::keycaps(command)),
-	)
+	})
 }
