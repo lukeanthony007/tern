@@ -283,6 +283,10 @@
 		box-shadow: inset 0 0 0 1px var(--l2);
 	}
 }
+/* The desktop sidebar already names its workspace; keep its folder header uncluttered. */
+.ft.embedded .ft-host {
+	display: none;
+}
 /* the title, as wide as what it holds: in a git checkout the views' door (view/files/switch.rs), a chevron after
    the name and a plate on hover; outside one a label ([disabled], no aria-haspopup) */
 .ft-title {
