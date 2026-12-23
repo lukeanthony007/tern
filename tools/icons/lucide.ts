@@ -28,7 +28,7 @@ const ICONS = [
    'branch=git-branch', 'broadcast=radio', 'bug', 'calendar', 'camera', 'cart=shopping-cart',
    'chart=chart-column', 'check', 'cherry', 'chev=chevron-down', 'chev-r=chevron-right',
    'chev-up=chevron-up', 'clipboard', 'clock', 'code', 'columns=columns-3',
-   'commit=git-commit-horizontal', 'compass', 'contrast', 'copy', 'corner-down-left', 'corner-down-right',
+   'commit=git-commit-horizontal', 'compass', 'compose=square-pen', 'contrast', 'copy', 'corner-down-left', 'corner-down-right',
    'cpu', 'crop', 'crosshair', 'cube=cuboid', 'cursor=mouse-pointer-2', 'cylinder', 'database',
    'diagram=workflow', 'diamond', 'diff', 'doc=file-text', 'dock-down=panel-bottom-close',
    'dock-left=panel-left-close', 'dock-right=panel-right-close', 'dock-up=panel-top-close',

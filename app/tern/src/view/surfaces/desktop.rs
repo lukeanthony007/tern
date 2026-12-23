@@ -405,7 +405,7 @@ fn show(app: &mut Tern, root: NodeId, i: usize, side: &mut Side) {
 		View::Explorer => unreachable!("Explorer embeds the native Files pane"),
 		View::Docs => explorer::mount(app, body),
 		View::Agents => {
-			button(app, head, Icon::Pen, "New agent", |app| Command::NewAgentBlock.run(app));
+			button(app, head, Icon::Compose, "New agent", |app| Command::NewAgentBlock.run(app));
 			agents::mount(app, body);
 		},
 		View::Inbox => inbox::dock(app, body),
