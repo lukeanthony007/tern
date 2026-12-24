@@ -3,6 +3,7 @@
 
 pub(super) mod board;
 mod controls;
+mod glow;
 #[cfg(all(target_os = "linux", hosts))]
 mod transport;
 
@@ -101,7 +102,6 @@ struct Nodes {
 	root:     NodeId,
 	head:     NodeId,
 	activity: NodeId,
-	summary:  NodeId,
 	person:   NodeId,
 	face:     NodeId,
 	phase:    NodeId,
@@ -191,10 +191,7 @@ fn mount_page(app: &mut Tern, pane: u64, backend: Backend) -> Result<(), String>
 			<div class="tn-call-stage" role="region" aria-label="Voice call">
 				<div class="tn-call-head">
 					<span ref={&mut n.head} class="tn-call-time" role="timer"/>
-					<div class="tn-call-activity" hidden ref={&mut n.activity} role="status">
-						<span ref={&mut n.summary} class="tn-call-status"/>
-						<span class="tn-call-receipt"><i:check/>"Sent"</span>
-					</div>
+					<span class="tn-call-status" hidden ref={&mut n.activity} role="status"/>
 					<button class="tn-call-chat" on:click={Action::Chat}><i:chev-up/>"Chat"</button>
 				</div>
 				<div class="tn-call-content">
@@ -204,7 +201,7 @@ fn mount_page(app: &mut Tern, pane: u64, backend: Backend) -> Result<(), String>
 							<span class="tn-call-wave" aria-hidden="true">
 								<span/><span/><span/><span/><span/><span/><span/>
 							</span>
-							<span class="tn-call-receipt" role="status"><i:check/>"Sent"</span>
+							<span class="tn-call-pulse" role="status" aria-label="Sent"/>
 						</div>
 						<span class="tn-call-name">"OMP"</span>
 						<span ref={&mut n.phase} role="status" class="tn-call-phase"/>
@@ -222,6 +219,7 @@ fn mount_page(app: &mut Tern, pane: u64, backend: Backend) -> Result<(), String>
 	);
 	n.root = root;
 	ui.set_painted(n.preview, Preview::default());
+	ui.set_painted(n.mic, glow::Glow::default());
 	ui.on_action::<Action>(root, move |ui, action| {
 		let action = action.clone();
 		defer(ui, move |app| {
@@ -537,7 +535,16 @@ fn receive(app: &mut Tern, message: Message) {
 				// The microphone meter also runs during room noise and playback.
 				// Only light the stage while the caller has the floor.
 				if phase == Some("hearing") {
-					app.ui.style(c.nodes.mic).var("--mic-level", level as f32);
+					let mic = c.nodes.mic;
+					let now = app.ui.now;
+					let level = level as f32;
+					app.ui.style(mic).var("--mic-level", level);
+					app.ui
+						.update_painted(mic, |wave: &mut glow::Glow| wave.hear(now, level));
+				} else if c.state["phase"] == "hearing" {
+					let now = app.ui.now;
+					app.ui
+						.update_painted(c.nodes.mic, |wave: &mut glow::Glow| wave.stop(now));
 				}
 				if phase != Some("speaking") || event["paused"] == true {
 					app.ui.style(face).var("--voice", 0.0);

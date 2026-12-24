@@ -56,7 +56,6 @@ impl View {
 				fold_index:    fold::Index::default(),
 				fold_closed:   fold::Closed::default(),
 				fold_arriving: Vec::new(),
-				rail_lens:     HashMap::default(),
 				rail_seats:    HashMap::default(),
 				rail_tail:     HashSet::default(),
 				thoughts:      HashMap::default(),

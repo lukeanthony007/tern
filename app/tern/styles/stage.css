@@ -1784,11 +1784,14 @@ html.inactive .tn-pane.zoomed .tn-zoomring::after {
 	}
 }
 
-/* ---------- Settings › Context line off (`tn-no-context`, view/shell.rs): omp's composer draws
-   no context line */
+/* Settings › Context line off wins over both the composer's line and Summon's grid ring.
+   Let the draft use the ring's column too. */
 @scope (html.tn-no-context) {
 	.sf-meter[data-role='omp.composer.context'] {
-		display: none;
+		display: none !important;
+	}
+	.sf-chat-reader.sf-dock.sf-compact:not(.sf-fresh) [data-role='omp.composer.line'] {
+		grid-column: 1 / 3 !important;
 	}
 }
 

@@ -2612,17 +2612,6 @@
 		letter-spacing: -0.003em;
 		color: var(--t2);
 	}
-	:scope.sf-main .sf-work-more {
-		align-self: center;
-		width: 100%;
-		max-width: var(--rd-measure);
-		font: 13px/1.3 var(--sans);
-		letter-spacing: -0.003em;
-		color: var(--t3);
-	}
-	:scope.sf-main .sf-work-more:hover {
-		color: var(--t1);
-	}
 	/* its lines in the head's face, a shade quieter */
 	:scope.sf-main {
 		--sf-work-gap: var(--rd-gap);

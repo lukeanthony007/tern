@@ -415,11 +415,8 @@ pub struct Env<'a> {
 	/// Markdown code, ANSI output and code run output. Diffs draw their
 	/// indent guides by it; pre-rendered `rows` keep their authored geometry.
 	pub tab_width:         u8,
-	/// Tern's work "Folded" choice: runs of tool calls and thoughts in
-	/// `main` read as one line per step under one "Worked for …" head, the
-	/// step running whole, folding to the head once the agent goes on after
-	/// the run ([`crate::fold`]), in every chat style; off ("Separate"),
-	/// every block shows.
+	/// Tern's "Fold work" choice: only the run's head shows until opened,
+	/// even while tools run ([`crate::fold`]). Off, every block shows.
 	pub fold_work:         bool,
 	/// Tern's thinking "Inline" choice: thoughts (sections whose chat part
 	/// is `thought`, [`is_thought`]) never fold, whatever their `collapsed` prop
@@ -2057,10 +2054,6 @@ pub struct Transcript {
 	/// `main`: the work fold's heads, lines and blocks seated or unfolded as
 	/// a run moved, growing in once laid out ([`fold::settle`]).
 	pub(crate) fold_arriving: Vec<NodeId>,
-	/// How many steps each thought body's rail reads, by its `md` id, at the
-	/// node's version ([`kinds::md::rail_len`]): the work fold counts a thought
-	/// reading inline by them.
-	pub(crate) rail_lens:     HashMap<String, Derived<usize>>,
 	/// Where the work fold seats each thought body's rail in its run step,
 	/// by its `md` id, unless where it stands alone ([`kinds::md::seat`]).
 	pub(crate) rail_seats:    HashMap<String, kinds::md::Seat>,

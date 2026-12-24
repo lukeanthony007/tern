@@ -27,7 +27,7 @@ versions (`src/changelog.rs`).
 - **Workspace** is the new Android launcher name for Style Tern. It installs alongside Tern and keeps its own pairing.
 - **Android voice calls**: tap the waveform in an empty OMP chat and allow microphone access. Workspace sends each spoken message to that chat, reads the reply aloud and listens again. Leaving the chat or putting Workspace in the background ends the call.
 - **Linux shortcuts**: Style desktops group under their own launcher. Reopening a desktop returns to its window instead of opening a blank terminal.
-- **Style calls**: click the waveform in an empty OMP prompt on Linux to talk, scroll up to chat or draw together. A shockwave signals the mic is ready. The bottom edge lights up as you speak instead of showing unfinished words. A check confirms each send, and the avatar shows when the agent is thinking or speaking. Watch illustrations take shape live and edit the same objects as your agent. The agent knows whether the canvas is light or dark, and drawings that use theme colors follow appearance changes.
+- **Style calls**: click the waveform in an empty OMP prompt on Linux to talk, scroll up to chat or draw together. A shockwave signals the mic is ready. Your voice ripples along the bottom edge in the theme's accent colors. A pulse around the avatar confirms each send without covering the icon. The avatar shows when the agent is thinking or speaking. Watch illustrations take shape live and edit the same objects as your agent. The agent knows whether the canvas is light or dark, and drawings that use theme colors follow appearance changes.
 - **Read aloud**: click the speaker under a desktop reply, or hold a reply on Android and tap **Read message** to hear it with the player open. Drag the player to move it, skip, seek or change speed. Playing another pane pauses the first.
 - **Chat history**: fold a thought with its completed tools and reopen it without losing expanded results. Running and failed calls stay visible. Hover over the prompt rail and scroll to preview one turn at a time, then click to jump. Style desktops keep earlier turns visible across OMP context compaction.
 - **Desktop frame**: matching compact sidebar menus, a compose icon for new agents, smooth resizing, and the same glass opacity as the standard Tiles layout.
@@ -51,6 +51,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- With Fold work on, even running commands, failures and tool previews stay under one row. Click Working or Worked for to see the steps.
 - On Linux, a Style desktop can use Tern’s local sessions and phone pairing without adding this computer as a remote host.
 - File previews in Explorer and Changes now wait for a click unless you turn on Settings › Files & Editor › Preview files on hover.
 - With Settings › General › New tabs start in set to Current directory, a new tab in an emptied session opens in its last terminal's folder
@@ -77,6 +78,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- The context meter could still show above omp's composer with Settings › Agents › Context line off.
 - Typing into a sleeping omp chat could open the text in the draft editor once it woke instead of putting it back in the chat's composer
 - New Codex, Claude Code and other agent chats showed omp's logo instead of the agent's on the Reader welcome screen
 - With Settings › Appearance › Agents tray off, agent cards and their status dots could keep showing and holding the keyboard while another device kept the tray on

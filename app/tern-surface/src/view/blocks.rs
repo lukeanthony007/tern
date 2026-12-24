@@ -34,7 +34,6 @@ pub(super) fn sync_region(cx: &mut Cx<'_>, id: &str, el: NodeId, reflow: bool) -
 			cx.st.transcript.fold_arriving.clear();
 			cx.st.transcript.fold_scan = fold::Scan::default();
 			cx.st.transcript.fold_touched.clear();
-			cx.st.transcript.rail_lens.clear();
 			cx.st.transcript.rail_seats.clear();
 			cx.st.transcript.rail_tail.clear();
 			cx.st.transcript.thoughts.clear();
