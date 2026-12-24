@@ -112,16 +112,12 @@ impl Call {
 			"Show canvas"
 		};
 		let error = s["error"].as_str().unwrap_or_default();
-		let words = if !error.is_empty() {
-			error
-		} else {
-			s["heard"].as_str().unwrap_or_default()
-		};
 		doc.set_text(n.phase, status);
 		doc.set_attr(n.activity, "hidden", !self.presenting && !self.drawing);
 		doc.set_text(n.summary, status);
-		doc.set_text(n.words, words);
-		doc.set_attr(n.words, "hidden", words.is_empty());
+		doc.toggle_class(n.mic, "hearing", phase == "hearing");
+		doc.set_text(n.error, error);
+		doc.set_attr(n.error, "hidden", error.is_empty());
 		doc.set_attr(n.person, "hidden", self.presenting || self.drawing);
 		doc.set_attr(n.board, "hidden", self.presenting || !self.drawing);
 		doc.set_attr(n.preview, "hidden", video.is_none());

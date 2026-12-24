@@ -89,7 +89,8 @@ struct Nodes {
 	person:   NodeId,
 	face:     NodeId,
 	phase:    NodeId,
-	words:    NodeId,
+	mic:      NodeId,
+	error:    NodeId,
 	board:    NodeId,
 	preview:  NodeId,
 	controls: NodeId,
@@ -182,7 +183,8 @@ fn mount(
 					<div ref={&mut n.board} class="tn-call-canvas" hidden/>
 					<button ref={&mut n.preview} class="tn-call-preview" title="Expand video" hidden on:click={Action::Expand}/>
 				</div>
-				<div ref={&mut n.words} class="tn-call-heard"/>
+				<div ref={&mut n.mic} class="tn-call-mic" aria-hidden="true"/>
+				<div ref={&mut n.error} class="tn-call-error" role="alert"/>
 				<div ref={&mut n.controls} class="tn-call-controls"/>
 				<div ref={&mut n.options} class="tn-call-options" hidden/>
 			</div>
@@ -490,10 +492,11 @@ fn receive(app: &mut Tern, message: Message) {
 					app.ui.remove_class(face, "connected");
 					app.ui.remove_class(c.nodes.root, "sent");
 				}
-				// The worker's state level is always the microphone, even during
-				// playback.
-				let mic = if listening { level as f32 } else { 0.0 };
-				app.ui.style(face).var("--call-scale", 1.0 + mic * 0.14);
+				// The microphone meter also runs during room noise and playback.
+				// Only light the stage while the caller has the floor.
+				if phase == Some("hearing") {
+					app.ui.style(c.nodes.mic).var("--mic-level", level as f32);
+				}
 				if phase != Some("speaking") || event["paused"] == true {
 					app.ui.style(face).var("--voice", 0.0);
 				} else {

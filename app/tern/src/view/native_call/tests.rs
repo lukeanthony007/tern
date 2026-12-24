@@ -288,8 +288,38 @@ fn feedback(session: &mut Session<Tern>) {
 	shot(session, "connected", 190);
 	assert_eq!(label(session), "Listening");
 	run(session, "wait 1100");
-	state(session, "writing");
-	run(session, "wait 100");
+
+	// Older workers still send partial words. Neither they nor ambient mic
+	// levels should appear on the stage.
+	let glow = |session: &mut Session<Tern>| {
+		let app = session.app();
+		let mic = app.call.as_ref().unwrap().nodes.mic;
+		app.ui
+			.node(mic)
+			.style()
+			.computed
+			.number(stencil_ui::css::Property::Opacity)
+			.unwrap()
+	};
+	let mic = |session: &mut Session<Tern>, phase: &str, level: f64| {
+		event(
+			session,
+			json!({"type":"state","phase":phase,"level":level,"heard":"unfinished draft"}),
+		);
+		run(session, "wait 400");
+		let app = session.app();
+		let root = app.call.as_ref().unwrap().nodes.root;
+		assert!(!app.ui.text_content(root).contains("unfinished draft"));
+	};
+	mic(session, "listening", 0.9);
+	assert_eq!(glow(session), 0.0);
+	mic(session, "hearing", 0.28);
+	let soft = glow(session);
+	mic(session, "hearing", 0.85);
+	assert!(soft > 0.0 && glow(session) > soft);
+	run(session, "shot mic");
+	mic(session, "writing", 0.85);
+	assert_eq!(glow(session), 0.0);
 	assert_eq!(label(session), "Transcribing");
 	assert_eq!(height(session, ".tn-call-face .tn-call-receipt"), 0.0);
 	run(session, "freeze-anims");
@@ -308,6 +338,7 @@ fn feedback(session: &mut Session<Tern>) {
 	run(session, "wait 350");
 	let bars = ".tn-call-wave > span:nth-child(3)";
 	let quiet = height(session, bars);
+	assert_eq!(glow(session), 0.0);
 	assert!(quiet > 0.0);
 	event(session, json!({"type":"speaker", "level":0.9}));
 	event(session, json!({"type":"state", "phase":"speaking", "level":0.0}));
@@ -338,6 +369,19 @@ fn feedback(session: &mut Session<Tern>) {
 	state(session, "listening");
 	run(session, "wait 100");
 	run(session, "shot reduced");
+	mic(session, "hearing", 0.25);
+	let steady = glow(session);
+	mic(session, "hearing", 1.0);
+	assert!(steady > 0.0 && glow(session) == steady);
+	mic(session, "muted", 1.0);
+	assert_eq!(glow(session), 0.0);
+	event(session, json!({"type":"state","phase":"error","error":"Microphone blocked"}));
+	let app = session.app();
+	assert!(
+		app.ui
+			.text_content(app.call.as_ref().unwrap().nodes.root)
+			.contains("Microphone blocked")
+	);
 	state(session, "speaking");
 	event(session, json!({"type":"speaker", "level":1.0}));
 	run(session, "wait 350");

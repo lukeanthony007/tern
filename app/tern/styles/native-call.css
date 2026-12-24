@@ -64,8 +64,7 @@
 		background: var(--fill-2);
 		border: 1px solid var(--l1);
 		margin-bottom: 18px;
-		transform: scale(var(--call-scale, 1));
-		transition: transform 250ms spring(250ms, 0), background-color 0.15s var(--ease);
+		transition: background-color 0.15s var(--ease);
 		.tn-call-mark { width: 56px; height: 56px; }
 		&.muted { color: var(--t3); }
 		/* The welcome shader without the flying mark. Keep the disc clear and
@@ -148,7 +147,26 @@
 	}
 	.tn-call-name { font: 550 20px/26px var(--sans); }
 	.tn-call-phase, .tn-call-time { color: var(--t2); }
-	.tn-call-heard {
+	/* The caller's voice pools under the controls. Neither the light nor a
+	   pause changes the space available to the avatar, camera or canvas. */
+	.tn-call-mic {
+		position: absolute;
+		inset: auto 0 0;
+		height: 112px;
+		max-height: 30%;
+		pointer-events: none;
+		background:
+			radial-gradient(42% 36% at 50% 100%, var(--data-4), transparent),
+			radial-gradient(65% 100% at 50% 110%, var(--accent), transparent);
+		opacity: 0;
+		transition: opacity 340ms spring(340ms, 0);
+		&.hearing {
+			opacity: var(--mic-level, 0);
+			transition: opacity 160ms spring(160ms, 0);
+		}
+	}
+	.tn-call-error {
+		position: relative;
 		padding: 8px 20px;
 		text-align: center;
 		max-height: 22%;
@@ -290,7 +308,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
 	.tn-call {
-		.tn-call-face, .tn-call-face.speaking { transform: none; }
+		.tn-call-mic.hearing { opacity: 0.5; }
 		.tn-call-face.connected::before, &.sent .tn-call-face .tn-call-receipt::before { display: none; }
 		.tn-call-face.thinking::after, &.sent .tn-call-receipt { animation: none; }
 		.tn-call-face .tn-call-wave { --voice: 0; }
