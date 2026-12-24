@@ -1215,7 +1215,11 @@ impl Session {
 	/// available for them.
 	#[cfg(native)]
 	pub fn daemon_restartable(&self) -> bool {
-		self.daemon.not_newer() && self.attached() && !self.restarting_daemon()
+		// Only the installed Tern may replace its daemon, never a custom window.
+		self.daemon.not_newer()
+			&& self.attached()
+			&& !self.restarting_daemon()
+			&& std::env::var_os("STYLE_TERN_HOST").is_none()
 	}
 
 	/// Whether this machine's attached daemon process holds another code

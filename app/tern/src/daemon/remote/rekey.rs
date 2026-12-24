@@ -84,7 +84,7 @@ pub fn rekey_settings(settings: &mut Settings, old: NodeId, new: NodeId) -> bool
 /// [`rekey_settings`] on the settings saved in Tern's config directory,
 /// saved again when they changed.
 fn rekey_settings_file(old: NodeId, new: NodeId) -> io::Result<()> {
-	let Some(dir) = crate::settings::config_dir() else {
+	let Some(dir) = crate::settings::window_dir() else {
 		return Ok(());
 	};
 	let mut settings = Settings::load_from(&dir);

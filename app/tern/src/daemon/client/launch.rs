@@ -150,7 +150,26 @@ pub(in crate::daemon) fn start_daemon(exe: &Path, socket: &Path) -> io::Result<(
 /// # Errors
 /// When the process cannot start.
 pub(in crate::daemon) fn spawn_daemon(exe: &Path, socket: &Path) -> io::Result<()> {
-	let mut command = std::process::Command::new(daemon_program(exe));
+	// On a cold start the shared desktop must start the installed Tern,
+	// not itself. Keep its window preferences and media launcher out of
+	// the server and every program the server will start.
+	let mut command = if let Some(host) = std::env::var_os("STYLE_TERN_HOST") {
+		let mut host = std::process::Command::new(host);
+		for key in [
+			"STYLE_TERN_HOST",
+			"STYLE_TERN_PROFILE",
+			"STYLE_NATIVE_CALL",
+			"STYLE_NATIVE_BUN",
+			"STYLE_NATIVE_APP",
+			"TERN_OMP_OWNER",
+			super::super::SOCKET_ENV,
+		] {
+			host.env_remove(key);
+		}
+		host
+	} else {
+		std::process::Command::new(daemon_program(exe))
+	};
 	command
 		.arg("daemon")
 		.arg("--socket")

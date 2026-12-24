@@ -1138,13 +1138,18 @@ pub fn advanced(doc: &mut Document, prefs: kit::Prefs, model: &mut TernPrefsMode
 				on:click={|doc: &mut Document, _| crate::view::defer(doc, |app| Command::ReloadConfig.run(app))}><i:rewind/>{stencil_i18n::tr!("prefs.pages.reload")}</button>
 		</div>
 	);
-	if let Some(dir) = settings::config_dir() {
+	if let Some(dir) = settings::window_dir() {
+		let hint = stencil_i18n::tr!("prefs.pages.settings_json_known_hosts_and_the_hosts");
 		value(
 			doc,
 			prefs,
 			sec,
 			&stencil_i18n::tr!("prefs.pages.configuration_folder"),
-			&stencil_i18n::tr!("prefs.pages.settings_json_known_hosts_and_the_hosts"),
+			if settings::config_dir().as_ref() == Some(&dir) {
+				&hint
+			} else {
+				"settings.json"
+			},
 			&dir.display().to_string(),
 		);
 	}

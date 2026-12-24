@@ -1472,7 +1472,7 @@ impl Settings {
 	#[cfg(native)]
 	pub fn load() -> Self {
 		flush();
-		config_dir().map_or_default(|dir| Self::load_from(&dir))
+		window_dir().map_or_default(|dir| Self::load_from(&dir))
 	}
 
 	/// The saved interface language, or system default, for native CLI startup.
@@ -1804,7 +1804,7 @@ impl Settings {
 		f32::from(self.scroll_speed) / 100.0
 	}
 
-	/// Queues the settings to be written to [`config_dir`] off this thread
+	/// Queues the settings to be written to [`window_dir`] off this thread
 	/// (a newer save replaces one still waiting).
 	///
 	/// # Errors
@@ -1812,7 +1812,7 @@ impl Settings {
 	/// write comes later from [`save_failure`], waking `wake`.
 	#[cfg(native)]
 	pub fn save(&self, wake: stencil_thread::Wake) -> io::Result<()> {
-		let dir = config_dir().ok_or_else(|| {
+		let dir = window_dir().ok_or_else(|| {
 			io::Error::new(
 				io::ErrorKind::NotFound,
 				stencil_i18n::tr!("core.settings_io.no_config_directory").into_owned(),
@@ -1823,7 +1823,7 @@ impl Settings {
 		Ok(())
 	}
 
-	/// Writes the settings to [`config_dir`] now, on this thread, after any
+	/// Writes the settings to [`window_dir`] now, on this thread, after any
 	/// queued save: a session daemon saving the host preferences a window
 	/// edited for its machine ([`side::apply_host`]).
 	///
@@ -1832,7 +1832,7 @@ impl Settings {
 	/// write.
 	#[cfg(native)]
 	pub fn save_now(&self) -> io::Result<()> {
-		let dir = config_dir().ok_or_else(|| {
+		let dir = window_dir().ok_or_else(|| {
 			io::Error::new(
 				io::ErrorKind::NotFound,
 				stencil_i18n::tr!("core.settings_io.no_config_directory").into_owned(),
@@ -2143,7 +2143,7 @@ fn local_storage() -> Option<web_sys::Storage> {
 /// when it is missing or unreadable.
 #[cfg(native)]
 fn saved<T: serde::de::DeserializeOwned + Default>() -> T {
-	let Some(path) = config_dir().map(|dir| dir.join(FILE)) else {
+	let Some(path) = file() else {
 		return T::default();
 	};
 	std::fs::read(&path)
@@ -2152,12 +2152,20 @@ fn saved<T: serde::de::DeserializeOwned + Default>() -> T {
 		.unwrap_or_default()
 }
 
-/// The file the settings are saved in (`settings.json` in [`config_dir`]),
+/// The file the settings are saved in (`settings.json` in [`window_dir`]),
 /// whether or not it exists yet: what a process that follows another's
 /// saves watches (`crate::tray`).
 #[cfg(native)]
 pub fn file() -> Option<PathBuf> {
-	config_dir().map(|dir| dir.join(FILE))
+	window_dir().map(|dir| dir.join(FILE))
+}
+
+/// A composed desktop can keep its appearance and UI state apart without
+/// relocating accounts, host keys, plugin registration or session state.
+pub(crate) fn window_dir() -> Option<PathBuf> {
+	Env::current()
+		.path("STYLE_TERN_PROFILE")
+		.or_else(config_dir)
 }
 
 /// Where settings live: `$TERN_CONFIG_DIR`, else the platform's

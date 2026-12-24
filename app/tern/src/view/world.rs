@@ -1974,8 +1974,8 @@ fn forwarded(mut args: Vec<String>, typed: bool) -> Vec<String> {
 /// on restart too, when the window skips the normal single-instance path.
 #[cfg(target_os = "linux")]
 fn desktop_class() -> Option<String> {
-	let dir = std::env::var_os(crate::settings::CONFIG_DIR_ENV)?;
-	let class = std::fs::read_to_string(Path::new(&dir).join("style-window-class")).ok()?;
+	let dir = crate::settings::window_dir()?;
+	let class = std::fs::read_to_string(dir.join("style-window-class")).ok()?;
 	let id = class.strip_prefix("style-")?;
 	(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')).then_some(class)
 }

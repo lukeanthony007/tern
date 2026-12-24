@@ -3219,7 +3219,7 @@ fn open_scrollback(app: &mut Tern) {
 /// Opens `settings.json` (saving the current settings first so it exists).
 fn open_config(app: &mut Tern) {
 	app.session.save_settings();
-	if let Some(dir) = settings::config_dir() {
+	if let Some(dir) = settings::window_dir() {
 		app.system.open_path(dir.join("settings.json"));
 	}
 }
@@ -3257,7 +3257,7 @@ fn open_logs(app: &mut Tern) {
 		"folders": {
 			"logs": dir.display().to_string(),
 			"state": shown(crate::daemon::state_dir()),
-			"settings": shown(settings::config_dir()),
+			"settings": shown(settings::window_dir()),
 			"cache": shown(Env::current().cache_dir("Tern")),
 		},
 		"state": app.state(),
