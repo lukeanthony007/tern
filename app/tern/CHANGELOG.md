@@ -30,7 +30,7 @@ versions (`src/changelog.rs`).
 - **Desktop frame**: matching compact sidebar menus, a compose icon for new agents, smooth resizing, and the same glass opacity as the standard Tiles layout.
 - **Agents sidebar**: right-click an agent, a folder or empty space for actions, or use Shift+F10. New workspace opens an agent in a folder you choose.
 - **Interface zoom**: on PC, Ctrl+plus or Ctrl+minus resizes only the frame, not block contents. Ctrl+= works too; Ctrl+Alt+Shift+0 resets it.
-- **Block zoom**: Ctrl+scroll or Ctrl+Shift+scroll resizes the selected block, even over a sidebar. On PC, Ctrl+Alt+Shift+plus/minus also works. Each block remembers its size.
+- **Block zoom**: Ctrl+scroll or Ctrl+Shift+scroll resizes the selected block, even over a sidebar. On a whiteboard, including in a call, it zooms the drawing without resizing chat or controls. On PC, Ctrl+Alt+Shift+plus/minus also works. Each block remembers its size.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles
 - **Style preferences**: share an accent, corner radius, shadow depth and motion across your workspace, including its native surfaces. Accent text adjusts for contrast whenever the theme changes.
 - **Session films**: turn a local `tern record` session into a video with `tern film DIR`, or direct a Lua film with camera moves, lifted controls and music. Preview and export from the DevTools Recorder, or render stills and contact sheets from the command line. Recordings can include private terminal output and typed text; review the result before sharing it

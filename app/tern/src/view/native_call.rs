@@ -335,6 +335,13 @@ pub(super) fn canvas(app: &Tern) -> Option<&CanvasView> {
 	app.call.as_ref()?.board.as_ref().map(board::Board::view)
 }
 
+/// The board stays mounted while reading chat or showing the caller.
+pub(super) fn showing_canvas(app: &Tern, pane: u64) -> bool {
+	app.call
+		.as_ref()
+		.is_some_and(|call| call.pane == pane && call.visible && call.drawing && !call.chat)
+}
+
 /// Scripts use the chat's real pane id, never the internal canvas shortcut key.
 pub(super) fn owns(app: &Tern, id: u64) -> bool {
 	app.call.as_ref().is_some_and(|call| call.pane == id)

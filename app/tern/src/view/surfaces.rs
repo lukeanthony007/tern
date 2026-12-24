@@ -350,18 +350,19 @@ pub(super) fn sync(app: &mut Tern) {
 }
 
 #[cfg(all(test, native))]
+pub(super) fn desktop_spec() -> serde_json::Value {
+	serde_json::json!([{"kind":"desktop","frame":{
+		"top":6,"thickness":32,"gap":12,"bar_inset":4,"icon":16,"controls":28,
+		"shade":20,"block_shade":26,"end":["inbox","search","settings","sidebarRight"],
+		"left":{"width":201,"window":true,"visible":true,"active":"tabs","views":["tabs","sessions"]},
+		"right":{"width":215,"window":false,"visible":true,"active":"agents","views":["agents","inbox"]}
+	}}])
+}
+
+#[cfg(all(test, native))]
 mod tests {
 	use super::*;
 	use crate::{session::Session, settings::Settings};
-
-	fn desktop_spec() -> serde_json::Value {
-		serde_json::json!([{"kind":"desktop","frame":{
-			"top":6,"thickness":32,"gap":12,"bar_inset":4,"icon":16,"controls":28,
-			"shade":20,"block_shade":26,"end":["inbox","search","settings","sidebarRight"],
-			"left":{"width":201,"window":true,"visible":true,"active":"tabs","views":["tabs","sessions"]},
-			"right":{"width":215,"window":false,"visible":true,"active":"agents","views":["agents","inbox"]}
-		}}])
-	}
 
 	#[test]
 	fn desktop_ctrl_scroll_zooms_the_selected_pane_never_the_frame() {

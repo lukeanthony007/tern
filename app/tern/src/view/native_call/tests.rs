@@ -135,6 +135,71 @@ fn illustrate(session: &mut Session<Tern>) {
 	}
 }
 
+#[cfg(native)]
+fn desktop_zoom(session: &mut Session<Tern>, pane: u64) {
+	use stencil_ui::{InputEvent, Modifiers, ScrollPhase};
+
+	use crate::{
+		settings::{Layout, surfaces},
+		view::surfaces::desktop_spec,
+	};
+
+	let app = session.app();
+	app.session.settings.layout = Layout::Tiles;
+	app.session.settings.surfaces = surfaces::read(desktop_spec()).unwrap();
+	app.render();
+	run(session, "wait 700");
+	let app = session.app();
+	let surface = super::canvas(app).unwrap().surface();
+	let at = app.ui.rect(surface).raw().center();
+	let sidebar = app.ui.query_all(".ws-right .ws-header").unwrap()[0];
+	let rail = app.ui.rect(sidebar).raw();
+	let frame = app.session.settings.ui_size();
+	let percent = |app: &Tern| app.session.pane(pane).unwrap().content_percent();
+	let camera = |app: &Tern| super::canvas(app).unwrap().editor().landing().zoom;
+	let original = percent(app);
+	let notch = |x, y| InputEvent::Magnify { x, y, scale: 1.2, phase: ScrollPhase::None };
+	let wheel = |dx, dy, shift| InputEvent::Wheel {
+		x: at.x,
+		y: at.y,
+		dx,
+		dy,
+		precise: true,
+		phase: ScrollPhase::None,
+		momentum: ScrollPhase::None,
+		mods: Modifiers { primary: true, shift, ..Default::default() },
+	};
+	let mut zoom = camera(app);
+	for event in [
+		notch(at.x, at.y),
+		wheel(0.0, -10.0, false),
+		wheel(-10.0, 0.0, true),
+		notch(rail.center().x, rail.center().y),
+	] {
+		app.ui.handle_input(event);
+		app.drain_deferred();
+		assert!(camera(app) > zoom, "the visible drawing should zoom");
+		zoom = camera(app);
+		assert_eq!(percent(app), original);
+		assert_eq!(app.session.settings.ui_size(), frame);
+		assert_eq!(app.ui.rect(sidebar).raw(), rail);
+	}
+	run(session, "wait 600");
+	run(session, "shot canvas-zoom");
+	run(session, "click .tn-call-chat");
+	run(session, "wait 600");
+	let app = session.app();
+	let before = camera(app);
+	app.ui.handle_input(notch(at.x, at.y));
+	app.drain_deferred();
+	assert!(percent(app) > original, "chat takes zoom back from the board");
+	assert_eq!(camera(app), before);
+	assert_eq!(app.session.settings.ui_size(), frame);
+	assert_eq!(app.ui.rect(sidebar).raw(), rail);
+	run(session, "wait 600");
+	run(session, "shot pane-zoom");
+}
+
 /// Exercise the real grid and canvas without asking for a microphone or
 /// attaching to the developer's daemon. The only test boundary is media I/O.
 #[test]
@@ -276,6 +341,10 @@ fn native_call_scrolls_to_the_same_chat_and_keeps_the_canvas() {
 		super::mount(session.app(), pane, commands, events).unwrap();
 		run(&mut session, "wait 600");
 		illustrate(&mut session);
+		#[cfg(native)]
+		if width >= 1200.0 {
+			desktop_zoom(&mut session, pane);
+		}
 		super::end(session.app());
 	}
 }

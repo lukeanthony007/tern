@@ -39,7 +39,8 @@
 //! [`PAGE_STEPS`] within [`PAGE_RANGE`], kept with the block's page.
 //! Phaseless steps (Ctrl+wheel) are left to the page outside a composed
 //! desktop. On a desktop Ctrl+wheel and Ctrl+Shift+wheel zoom the selected
-//! block, even over a sidebar. Only interface size commands resize the frame.
+//! block, even over a sidebar. A visible whiteboard zooms its camera instead.
+//! Only interface size commands resize the frame.
 
 use std::convert::Infallible;
 
@@ -200,14 +201,39 @@ fn wheel(doc: &mut Document, ev: &mut Event) {
 	if dy == 0.0 {
 		return;
 	}
+	// Leave the canvas its own pointer anchor, glide and zoom limits. Some
+	// hosts turn Shift+wheel sideways even when Ctrl is held.
+	if ev.kind == EventKind::Wheel && ev.delta.y == 0.0 {
+		ev.delta.y = dy;
+		ev.delta.x = 0.0;
+	}
+	if doc.has_class(ev.target, "cv-surface") {
+		return;
+	}
 	ev.stop();
 	ev.prevent();
-	let precise = ev.kind == EventKind::Wheel && ev.precise && dy.abs() < 50.0;
+	let notch = (ev.kind == EventKind::Magnify).then_some(ev.scale);
+	let (delta, mods, precise, time) = (ev.delta, ev.mods, ev.precise, ev.time);
 	super::defer_tracked(doc, move |app| {
 		let Some(id) = app.session.focus_id() else {
 			return;
 		};
-		let changed = if precise {
+		// Over controls or a sidebar the selected pane still owns zoom. A
+		// mounted board behind chat must not take it until the user returns.
+		if (super::native_call::showing_canvas(app, id) || super::canvas::focused(app).is_some())
+			&& let Some(view) = super::canvas::view_cloned(app, id)
+		{
+			view.edit(&mut app.ui, |editor, _| {
+				let center = editor.view() * 0.5;
+				if let Some(scale) = notch {
+					editor.magnify(center, f64::from(scale), stencil_canvas::editor::Phase::Step, time);
+				} else {
+					editor.wheel(center, delta.as_dvec2(), precise, mods, time);
+				}
+			});
+			return;
+		}
+		let changed = if notch.is_none() && precise && dy.abs() < 50.0 {
 			scale_block(app, id, (-dy / 100.0).exp())
 		} else {
 			step_block(app, id, Some(if dy < 0.0 { 1 } else { -1 }))
