@@ -150,11 +150,9 @@
 	}
 }
 
-/* ---------- the work fold (crate::fold, Tern's "Fold tool calls"): "Worked for 12.3s ›" heads a
-   run of tool calls and thoughts read one line per step (icon · intent, the command and time on
-   hover). A run the agent still works on shows its last step whole (.sf-work-now) under the lines
-   of the four before it; once it does not, that step folds to its line too, and the head lines
-   up every step. The head, the lines and a step shown whole stack flush: they take back main's
+/* ---------- Fold work (crate::fold): only the head shows until opened. Inside, one line per
+   step (icon · intent, the command and time on hover), live work in full (.sf-work-now).
+   The head, the lines and a step shown whole stack flush: they take back main's
    gap (--sf-work-gap, which each chat sheet sets to its own). A line's icon sits where a tool
    head's does and its text where a thought's does, so a step shown whole lines up with the
    lines. Chat sheets restyle all of it. */
@@ -191,7 +189,6 @@
 	}
 	:scope .sf-work-label:focus-visible,
 	:scope .sf-work-counter:focus-visible,
-	:scope .sf-work-more:focus-visible,
 	:scope .sf-work-line:focus-visible {
 		box-shadow: 0 0 0 1px var(--accent);
 	}
@@ -217,12 +214,11 @@
 		grid-auto-rows: 90px;
 		gap: 6px;
 	}
-	/* the pictures render directly below the head (collapsed or open), and any open rows sit
-	   just beneath them */
+	/* pictures sit between the open head and its rows */
 	:scope .sf-work-head + .sf-work-shots {
 		margin-top: calc(6px - var(--sf-work-gap));
 	}
-	:scope .sf-work-shots + :is(.sf-work-more, .sf-work-line, .sf-work:not(.sf-folded)) {
+	:scope .sf-work-shots + :is(.sf-work-line, .sf-work:not(.sf-folded)) {
 		margin-top: calc(6px - var(--sf-work-gap));
 	}
 }
@@ -255,50 +251,6 @@
 		width: 100%;
 		height: 100%;
 		object-fit: cover;
-	}
-	/* the steps an open run holds while its last ones show: its own clickable line below the head,
-	   with their tools' icons and "+12" */
-	.sf-main .sf-work-more {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		min-height: 26px;
-		margin-top: calc(0px - var(--sf-work-gap));
-		border-radius: 7px;
-		color: var(--t3);
-		cursor: pointer;
-		user-select: none;
-		-webkit-user-select: none;
-		transition: color 0.15s var(--ease);
-	}
-}
-
-@scope (.sf-main) {
-	:scope .sf-work-more:hover {
-		color: var(--t1);
-		transition-duration: 0s;
-	}
-	:scope .sf-work-more .sf-work-more-ic {
-		display: grid;
-		place-items: center;
-		width: 14px;
-		height: 14px;
-	}
-}
-
-@scope (.sf-region) {
-	.sf-main .sf-work-more .sf-work-more-ic .ico {
-		width: 14px;
-		height: 14px;
-	}
-}
-
-@scope (.sf-main) {
-	:scope .sf-work-more .sf-work-more-count {
-		margin-left: 2px;
-		font-variant-numeric: tabular-nums;
-		/* trimmed to its digits' cap height, centered on the icons */
-		text-box: trim-both cap alphabetic;
 	}
 }
 
@@ -1234,13 +1186,6 @@
 	}
 	* + .sf-section:has(> .sf-section-body > .sf-rail-join) {
 		margin-top: calc(0px - var(--sf-reply-gap, 0px));
-	}
-}
-
-@scope (.sf-main) {
-	:scope.sf-region
-		.sf-section[data-role^='omp.thinking']:has(> .sf-section-body > .sf-rail.sf-rail-held) {
-		display: none;
 	}
 }
 

@@ -111,7 +111,7 @@ use std::{
 };
 
 use stencil_diagram_view::figure;
-use stencil_hash::{HashMap, HashSet};
+use stencil_hash::HashSet;
 use stencil_i18n::tr;
 use stencil_markdown::{Block, Definitions, Math, Options, Schemes};
 use stencil_markdown_view::{MarkdownHandle, MarkdownView, OnImage};
@@ -937,15 +937,12 @@ pub(crate) fn ease(ui: &mut Document, st: &mut State) -> bool {
 }
 
 /// Forgets the typing, the rails holding their steps open, the steps picked
-/// on the rails, and the rails counted or held by the work fold, of nodes no
+/// on the rails, and the rails seated by the work fold, of nodes no
 /// longer in `doc`.
 pub(crate) fn prune(st: &mut State, doc: &TermDoc) {
 	st.clocks.typing.retain(|id, _| doc.get(id).is_some());
 	st.clocks.rails.retain(|id, _| doc.get(id).is_some());
 	st.local.steps.retain(|id, _| doc.get(id).is_some());
-	st.transcript
-		.rail_lens
-		.retain(|id, _| doc.get(id).is_some());
 	st.transcript
 		.rail_seats
 		.retain(|id, _| doc.get(id).is_some());
@@ -968,32 +965,12 @@ pub(crate) fn sync_rail_tail(cx: &mut Cx<'_>, tail: HashSet<Arc<str>>) {
 	}
 }
 
-/// How many steps thought body `node` reads on its rail once finished
-/// ([`rail::count`]), remembered in `lens` at the node's version so a body
-/// is counted again only when it changed.
-pub(crate) fn rail_len(
-	lens: &mut HashMap<String, Derived<usize>>,
-	doc: &TermDoc,
-	node: &Node,
-) -> usize {
-	let epoch = doc.node_epoch(node);
-	if let Some(&steps) = lens.get(node.id()).and_then(|v| v.get(epoch)) {
-		return steps;
-	}
-	*lens
-		.entry(node.id().to_owned())
-		.or_default()
-		.update(epoch, |_| rail::count(Props(node.props()).str("text").unwrap_or_default()))
-}
-
 /// Where the work fold seats a thought body's rail in the run step showing it,
 /// inline or opened from its line ([`crate::fold`]): the step's rails read as
 /// one, the brain (inline) on the first step shown and one line through the
 /// rest. The default stands alone and shows every step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Seat {
-	/// The first steps the run's head holds out of sight.
-	pub skip:  usize,
 	/// A rail of the step shows above it: its first step takes a dot, not
 	/// the brain (`sf-rail-join`).
 	pub above: bool,

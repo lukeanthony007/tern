@@ -50,6 +50,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- With Fold work on, even running commands, failures and tool previews stay under one row. Click Working or Worked for to see the steps.
 - On Linux, a Style desktop can use Tern’s local sessions and phone pairing without adding this computer as a remote host.
 - File previews in Explorer and Changes now wait for a click unless you turn on Settings › Files & Editor › Preview files on hover.
 - With Settings › General › New tabs start in set to Current directory, a new tab in an emptied session opens in its last terminal's folder
@@ -76,6 +77,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- The context meter could still show above omp's composer with Settings › Agents › Context line off.
 - Typing into a sleeping omp chat could open the text in the draft editor once it woke instead of putting it back in the chat's composer
 - New Codex, Claude Code and other agent chats showed omp's logo instead of the agent's on the Reader welcome screen
 - With Settings › Appearance › Agents tray off, agent cards and their status dots could keep showing and holding the keyboard while another device kept the tray on
