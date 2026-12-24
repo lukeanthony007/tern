@@ -91,7 +91,9 @@ impl Call {
 		let phase = s["phase"].as_str().unwrap_or_default();
 		let status = match phase {
 			"listening" | "hearing" => "Listening",
-			"working" | "writing" => "Thinking",
+			"writing" => "Transcribing",
+			"working" => "Thinking",
+			"speaking" if s["paused"] == true => "Paused",
 			"speaking" => "Speaking",
 			"muted" => "Muted",
 			"deafened" => "Deafened",
@@ -116,6 +118,8 @@ impl Call {
 			s["heard"].as_str().unwrap_or_default()
 		};
 		doc.set_text(n.phase, status);
+		doc.set_attr(n.activity, "hidden", !self.presenting && !self.drawing);
+		doc.set_text(n.summary, status);
 		doc.set_text(n.words, words);
 		doc.set_attr(n.words, "hidden", words.is_empty());
 		doc.set_attr(n.person, "hidden", self.presenting || self.drawing);
@@ -131,7 +135,8 @@ impl Call {
 			},
 		);
 		doc.toggle_class(n.preview, "expanded", self.presenting);
-		doc.toggle_class(n.face, "speaking", phase == "speaking");
+		doc.toggle_class(n.face, "thinking", phase == "working");
+		doc.toggle_class(n.face, "speaking", phase == "speaking" && s["paused"] != true);
 		doc.toggle_class(n.face, "muted", muted);
 		ui!(patch doc, n.controls =>
 			<div class="tn-call-controls" role="group" aria-label="Call controls">
@@ -154,7 +159,8 @@ impl Call {
 		ui!(patch doc, n.mini =>
 			<div class="tn-call-mini" role="group" aria-label="Active call">
 				<button class="tn-call-return" aria-label="Return to call" on:click={Action::Return}>
-					<i:phone/><span>{status}</span>
+					<i:phone/><span class="tn-call-status">{status}</span>
+					<span class="tn-call-receipt"><i:check/>"Sent"</span>
 					if video.is_some() { <i:{if camera { Icon::Video } else { Icon::Monitor }}/> }
 				</button>
 				<button title={mute} class:muted={muted} on:click={Command("mute")}><i:mic/></button>

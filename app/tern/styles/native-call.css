@@ -54,6 +54,7 @@
 		gap: 8px;
 	}
 	.tn-call-face {
+		position: relative;
 		width: 138px;
 		height: 138px;
 		max-height: 55%;
@@ -65,9 +66,85 @@
 		margin-bottom: 18px;
 		transform: scale(var(--call-scale, 1));
 		transition: transform 250ms spring(250ms, 0), background-color 0.15s var(--ease);
-		.ico { width: 56px; height: 56px; }
+		.tn-call-mark { width: 56px; height: 56px; }
 		&.muted { color: var(--t3); }
-		&.speaking { background: var(--fill-4); }
+		/* The welcome shader without the flying mark. Keep the disc clear and
+		   leave the name and controls in front of the passing glyphs. */
+		&.connected::before {
+			content: '';
+			position: absolute;
+			inset: -520px -1000px;
+			pointer-events: none;
+			background-image: omp-intro(glyphs burst, var(--t1), var(--data-3), var(--data-7), var(--data-4), var(--a2));
+			mask-image: radial-gradient(ellipse 110px 150px at 50% calc(50% + 40px), transparent 78%, var(--t1) 100%);
+			animation: tn-call-connect 1.05s linear both;
+		}
+		&.thinking::after {
+			content: '';
+			position: absolute;
+			inset: -9px;
+			border-radius: 50%;
+			background: conic-gradient(transparent 20%, var(--live) 49%, transparent 50% 70%, var(--live) 99%, transparent);
+			mask-image: radial-gradient(closest-side, transparent calc(100% - 3px), var(--t1) calc(100% - 2px));
+			animation: tn-call-orbit 1.8s linear infinite;
+		}
+		&.speaking {
+			background: var(--live-tint);
+			.tn-call-mark { display: none; }
+			.tn-call-wave { display: flex; }
+		}
+	}
+	.tn-call-name, .tn-call-phase { position: relative; }
+	.tn-call-wave {
+		display: none;
+		align-items: center;
+		gap: 5px;
+		color: var(--live-ink);
+		> span {
+			width: 5px;
+			border-radius: 5px;
+			background: currentColor;
+			transition: height 180ms spring(180ms, 0);
+			height: calc(6px + var(--voice, 0) * 12px);
+		}
+		> :is(:nth-child(2), :nth-child(6)) {
+			height: calc(10px + var(--voice, 0) * 30px);
+			transition-duration: 240ms;
+		}
+		> :is(:nth-child(3), :nth-child(5)) {
+			height: calc(16px + var(--voice, 0) * 48px);
+			transition-duration: 150ms;
+		}
+		> :nth-child(4) {
+			height: calc(10px + var(--voice, 0) * 36px);
+			transition-duration: 100ms;
+		}
+	}
+	.tn-call-receipt { display: none; }
+	&.sent {
+		.tn-call-status, .tn-call-face :is(.tn-call-mark, .tn-call-wave) { display: none; }
+		.tn-call-receipt {
+			display: flex;
+			align-items: center;
+			gap: 4px;
+			color: var(--ok-ink);
+			animation: tn-call-sent 0.32s spring(320ms, 0.08) both;
+		}
+		.tn-call-face .tn-call-receipt {
+			position: absolute;
+			inset: 0;
+			justify-content: center;
+			flex-direction: column;
+			.ico { width: 36px; height: 36px; }
+			&::before {
+				content: '';
+				position: absolute;
+				inset: 0;
+				border: 2px solid var(--ok);
+				border-radius: 50%;
+				animation: tn-call-pulse 0.55s var(--out) both;
+			}
+		}
 	}
 	.tn-call-name { font: 550 20px/26px var(--sans); }
 	.tn-call-phase, .tn-call-time { color: var(--t2); }
@@ -193,6 +270,31 @@
 	}
 	.tn-call-row { display: flex; align-items: center; justify-content: space-between; }
 	.tn-call-stage [hidden] { display: none; }
+}
+@keyframes tn-call-connect {
+	from { -stencil-time: 0s; opacity: 0.9; }
+	45% { opacity: 0.75; }
+	to { -stencil-time: 1.75s; opacity: 0; }
+}
+@keyframes tn-call-orbit {
+	from { transform: rotate(0deg); }
+	to { transform: rotate(360deg); }
+}
+@keyframes tn-call-sent {
+	from { opacity: 0; transform: translateY(8px); }
+	to { opacity: 1; transform: translateY(0); }
+}
+@keyframes tn-call-pulse {
+	from { transform: scale(1); opacity: 0.85; }
+	to { transform: scale(1.42); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.tn-call {
+		.tn-call-face, .tn-call-face.speaking { transform: none; }
+		.tn-call-face.connected::before, &.sent .tn-call-face .tn-call-receipt::before { display: none; }
+		.tn-call-face.thinking::after, &.sent .tn-call-receipt { animation: none; }
+		.tn-call-face .tn-call-wave { --voice: 0; }
+	}
 }
 @container pane (width < 360px) {
 	.tn-call .tn-call-controls {

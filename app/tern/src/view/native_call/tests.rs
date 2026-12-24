@@ -259,6 +259,92 @@ fn desktop_zoom(session: &mut Session<Tern>, pane: u64) {
 	run(session, "shot pane-zoom");
 }
 
+fn feedback(session: &mut Session<Tern>) {
+	let event =
+		|session: &mut Session<Tern>, data| super::receive(session.app(), Message::Event(data));
+	let state = |session: &mut Session<Tern>, phase: &str| {
+		event(session, json!({"type":"state", "phase":phase}));
+	};
+	let height = |session: &mut Session<Tern>, selector| {
+		let ui = &mut session.app().ui;
+		let node = ui.query_all(selector).unwrap()[0];
+		ui.rect(node).raw().h
+	};
+	let label = |session: &mut Session<Tern>| {
+		let app = session.app();
+		app.ui.text_content(app.call.as_ref().unwrap().nodes.phase)
+	};
+	let shot = |session: &mut Session<Tern>, name, ms| {
+		for line in [&format!("motion-at {ms}"), &format!("shot {name}"), "thaw"] {
+			run(session, line);
+		}
+	};
+
+	// Let the chat slide out before the media worker reports microphone
+	// readiness.
+	run(session, "wait 600");
+	run(session, "freeze-anims");
+	state(session, "listening");
+	shot(session, "connected", 190);
+	assert_eq!(label(session), "Listening");
+	run(session, "wait 1100");
+	state(session, "writing");
+	run(session, "wait 100");
+	assert_eq!(label(session), "Transcribing");
+	assert_eq!(height(session, ".tn-call-face .tn-call-receipt"), 0.0);
+	run(session, "freeze-anims");
+	event(session, json!({"type":"sent"}));
+	state(session, "working");
+	shot(session, "sent", 240);
+	assert!(height(session, ".tn-call-face .tn-call-receipt") > 0.0);
+	run(session, "wait 900");
+	assert_eq!(height(session, ".tn-call-face .tn-call-receipt"), 0.0);
+	assert_eq!(label(session), "Thinking");
+	run(session, "shot thinking");
+
+	// A loud mic must not move the agent's waveform. A syllable must.
+	event(session, json!({"type":"sent"}));
+	event(session, json!({"type":"state", "phase":"speaking", "level":1.0}));
+	run(session, "wait 350");
+	let bars = ".tn-call-wave > span:nth-child(3)";
+	let quiet = height(session, bars);
+	assert!(quiet > 0.0);
+	event(session, json!({"type":"speaker", "level":0.9}));
+	event(session, json!({"type":"state", "phase":"speaking", "level":0.0}));
+	run(session, "wait 350");
+	assert!(height(session, bars) > quiet * 2.0);
+	run(session, "shot speaking");
+	event(session, json!({"type":"state", "phase":"speaking", "paused":true}));
+	event(session, json!({"type":"speaker", "level":1.0}));
+	run(session, "wait 350");
+	assert_eq!(label(session), "Paused");
+	assert_eq!(height(session, ".tn-call-wave"), 0.0);
+	state(session, "listening");
+	run(session, "wait 100");
+	run(session, "shot listening-again");
+	let app = session.app();
+	let face = app.call.as_ref().unwrap().nodes.face;
+	assert!(!app.ui.has_class(face, "connected"), "reply end must not replay the opening");
+	state(session, "reconnecting");
+	state(session, "hearing");
+	assert!(
+		session.app().ui.has_class(face, "connected"),
+		"a restored mic can hear speech immediately"
+	);
+
+	run(session, "reduce-motion on");
+	state(session, "reconnecting");
+	run(session, "wait 50");
+	state(session, "listening");
+	run(session, "wait 100");
+	run(session, "shot reduced");
+	state(session, "speaking");
+	event(session, json!({"type":"speaker", "level":1.0}));
+	run(session, "wait 350");
+	assert_eq!(height(session, bars), quiet);
+	run(session, "reduce-motion off");
+}
+
 /// Exercise the real grid and canvas without asking for a microphone or
 /// attaching to the developer's daemon. The only test boundary is media I/O.
 #[test]
@@ -288,8 +374,9 @@ fn native_call_scrolls_to_the_same_chat_and_keeps_the_canvas() {
 		let (_events, events) = flume::bounded(2);
 		super::mount(app, pane, commands, events).unwrap();
 		assert_eq!(rx.try_recv().unwrap(), json!({"type":"canvas.theme","dark":dark}));
+		feedback(&mut session);
 		super::receive(
-			app,
+			session.app(),
 			Message::Event(
 				json!({"type":"state","phase":"listening","muted":false,"devices":[{"id":"test", "label":"Studio microphone"}],"patience":"patient"}),
 			),

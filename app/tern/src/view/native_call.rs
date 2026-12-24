@@ -17,7 +17,8 @@ use tern_icons::Icon;
 
 use super::{Tern, defer};
 
-pub(super) const SHEET: stencil_ui::Sheet = stencil_ui::sheet!("../../styles/native-call.css");
+pub(super) const SHEET: stencil_ui::Sheet =
+	stencil_ui::sheet!("../../styles/native-call.css", effects, image = "omp-intro");
 
 pub(super) fn available(pane: u64) -> bool {
 	#[cfg(all(target_os = "linux", hosts))]
@@ -83,6 +84,8 @@ pub(super) struct Call {
 struct Nodes {
 	root:     NodeId,
 	head:     NodeId,
+	activity: NodeId,
+	summary:  NodeId,
 	person:   NodeId,
 	face:     NodeId,
 	phase:    NodeId,
@@ -158,11 +161,21 @@ fn mount(
 			<div class="tn-call-stage" role="region" aria-label="Voice call">
 				<div class="tn-call-head">
 					<span ref={&mut n.head} class="tn-call-time" role="timer"/>
+					<div class="tn-call-activity" hidden ref={&mut n.activity} role="status">
+						<span ref={&mut n.summary} class="tn-call-status"/>
+						<span class="tn-call-receipt"><i:check/>"Sent"</span>
+					</div>
 					<button class="tn-call-chat" on:click={Action::Chat}><i:chev-up/>"Chat"</button>
 				</div>
 				<div class="tn-call-content">
 					<div ref={&mut n.person} class="tn-call-person">
-						<div ref={&mut n.face} class="tn-call-face"><i:app-omp/></div>
+						<div ref={&mut n.face} class="tn-call-face">
+							<i:app-omp class="tn-call-mark"/>
+							<span class="tn-call-wave" aria-hidden="true">
+								<span/><span/><span/><span/><span/><span/><span/>
+							</span>
+							<span class="tn-call-receipt" role="status"><i:check/>"Sent"</span>
+						</div>
 						<span class="tn-call-name">"OMP"</span>
 						<span ref={&mut n.phase} role="status" class="tn-call-phase"/>
 					</div>
@@ -460,12 +473,54 @@ fn receive(app: &mut Tern, message: Message) {
 					.as_f64()
 					.unwrap_or_default()
 					.clamp(0.0, 1.0);
-				app.ui
-					.style(c.nodes.face)
-					.var("--call-scale", 1.0 + level as f32 * 0.14);
+				let phase = event["phase"].as_str();
+				let listening = matches!(phase, Some("listening" | "hearing"));
+				let face = c.nodes.face;
+				if listening && matches!(c.state["phase"].as_str(), Some("connecting" | "reconnecting"))
+				{
+					app.ui.add_class(face, "connected");
+					app.ui.debounce(face, 1050.0, move |doc| {
+						doc.remove_class(face, "connected");
+					});
+				}
+				if matches!(
+					phase,
+					Some("connecting" | "reconnecting" | "error" | "muted" | "deafened" | "asleep")
+				) {
+					app.ui.remove_class(face, "connected");
+					app.ui.remove_class(c.nodes.root, "sent");
+				}
+				// The worker's state level is always the microphone, even during
+				// playback.
+				let mic = if listening { level as f32 } else { 0.0 };
+				app.ui.style(face).var("--call-scale", 1.0 + mic * 0.14);
+				if phase != Some("speaking") || event["paused"] == true {
+					app.ui.style(face).var("--voice", 0.0);
+				} else {
+					// A fast answer takes the stage as soon as it starts.
+					app.ui.remove_class(c.nodes.root, "sent");
+				}
 				if event != c.state {
 					c.state = event;
 					c.paint(&mut app.ui);
+				}
+			},
+			Some("sent") => {
+				let root = c.nodes.root;
+				app.ui.add_class(root, "sent");
+				app.ui.debounce(root, 850.0, move |doc| {
+					doc.remove_class(root, "sent");
+				});
+			},
+			Some("speaker")
+				if !app.ui.reduced_motion
+					&& c.state["phase"] == "speaking"
+					&& c.state["paused"] != true =>
+			{
+				if let Some(level) = event["level"].as_f64() {
+					app.ui
+						.style(c.nodes.face)
+						.var("--voice", level.clamp(0.0, 1.0) as f32);
 				}
 			},
 			Some("scene") => board(app, event["open"] == true, event.get("scene")),
