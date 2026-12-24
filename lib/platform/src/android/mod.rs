@@ -71,6 +71,7 @@ mod live;
 #[cfg(feature = "notifications")]
 mod notify;
 mod picker;
+mod recognition;
 #[cfg(feature = "notifications")]
 mod push;
 #[cfg(feature = "secrets")]
@@ -82,6 +83,7 @@ mod speech;
 pub mod spelling;
 pub mod storage;
 
+pub use recognition::{SpeechEvent, recognize_speech};
 pub use speech::speech_wav;
 
 use std::{

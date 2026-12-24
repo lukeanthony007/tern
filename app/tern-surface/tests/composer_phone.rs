@@ -3,7 +3,7 @@
 //! its pill it carries what omp is doing in place of the session's name.
 
 use serde_json::{Value, json};
-use stencil_ui::NodeId;
+use stencil_ui::{NodeId, css::Property};
 use tern_surface::Output;
 
 use crate::support::Pane;
@@ -112,6 +112,144 @@ fn listed(held: &Held) -> Vec<&str> {
 		.iter()
 		.filter_map(|a| a.strip_prefix("agent:open:"))
 		.collect()
+}
+
+/// The phone shell's composer geometry, not just the surface's phone glyphs.
+const PHONE_LAYOUT: stencil_ui::Sheet =
+	stencil_ui::sheet!("../../tern/styles/phone-layout.css", effects);
+
+fn calling(width: f32, phone_shell: bool, folded: bool) -> Pane {
+	let mut p = phone(Vec::new());
+	p.phone = phone_shell;
+	p.focused = !folded;
+	let ui = &mut p.app.ui;
+	ui.set_viewport(width, 844.0, 3.0);
+	ui.add_class(ui.root(), "tn-touch");
+	ui.toggle_class(ui.root(), "tn-phone", phone_shell);
+	ui.set_style(ui.root(), "--tp-ctl:44px;--tn-home:34px");
+	stencil_kit::add_sheets(ui, &[PHONE_LAYOUT]);
+	p.frame(json!([
+		["set", "n", {"composerPart":"composer"}],
+		["add", "send", "n.bar", null, {"id":"send","k":"kbd","p":{
+			"role":"omp.composer.send","keys":["enter"],"title":"Send","actions":{"click":"submit"}
+		}}]
+	]));
+	p.view.set_native_call(true);
+	p.sync();
+	p.pass(800.0);
+	p.view.take();
+	p
+}
+
+/// Checks the visible target before dispatching the same down/up a finger
+/// sends.
+fn tap_call(p: &mut Pane) -> Vec<Output> {
+	let send = p.el("send").expect("Send drawn");
+	let ui = &mut p.app.ui;
+	let rect = ui.rect(send).raw();
+	let at = rect.center();
+	assert_eq!(ui.node(send).style().computed.number(Property::Opacity), Some(1.0));
+	assert!(
+		ui.hit_test(at.x, at.y)
+			.is_some_and(|hit| ui.inclusive_ancestors(hit).any(|el| el == send)),
+		"the waveform is touchable at {at:?}"
+	);
+	p.tap_at(at);
+	p.sync();
+	p.view.take()
+}
+
+#[test]
+fn native_call_waveform_stays_touchable_in_open_and_folded_phone_composers() {
+	for width in [320.0, 390.0] {
+		for folded in [false, true] {
+			let mut p = calling(width, true, folded);
+			let send = p.el("send").unwrap();
+			let rect = p.app.ui.rect(send).raw();
+			assert!(rect.w >= 44.0 && rect.h >= 44.0, "a finger-sized target: {rect:?}");
+			assert!(rect.x >= 0.0 && rect.right() <= width, "inside the phone: {rect:?}");
+			assert!(p.app.ui.has_class(send, "sf-native-call"));
+			if folded {
+				let cap = p.app.ui.query_all(".sf-caption").unwrap()[0];
+				let caption = p.app.ui.rect(cap).raw();
+				assert!(caption.right() <= rect.x, "caption {caption:?} clears call {rect:?}");
+			}
+			assert_eq!(tap_call(&mut p), [Output::Call], "no submit or typing on a call tap");
+		}
+	}
+}
+
+#[test]
+fn disabling_phone_calls_leaves_the_ordinary_folded_send_hidden() {
+	let mut p = calling(390.0, true, true);
+	p.view.set_native_call(false);
+	p.sync();
+	p.pass(800.0);
+	let send = p.el("send").unwrap();
+	let ui = &mut p.app.ui;
+	assert!(!ui.has_class(send, "sf-native-call"));
+	assert_eq!(ui.node(send).style().computed.number(Property::Opacity), Some(0.0));
+	let at = ui.rect(send).raw().center();
+	assert!(
+		ui.hit_test(at.x, at.y)
+			.is_none_or(|hit| !ui.inclusive_ancestors(hit).any(|el| el == send)),
+		"an ordinary folded Send takes no taps"
+	);
+}
+
+#[test]
+fn holding_the_phone_waveform_does_not_start_a_call_or_open_paste() {
+	let mut p = calling(390.0, true, true);
+	let send = p.el("send").unwrap();
+	let at = p.middle(send);
+	p.hold_at(at);
+	p.lift(at);
+	p.sync();
+	let out = p.view.take();
+	assert!(
+		!out
+			.iter()
+			.any(|out| matches!(out, Output::Call | Output::FieldMenu { .. } | Output::Menu { .. })),
+		"{out:?}"
+	);
+	assert!(p.app.ui.has_class(send, "sf-native-call"));
+}
+
+#[test]
+fn native_call_touch_works_on_a_wide_android_tablet_without_the_phone_shell() {
+	let mut p = calling(1180.0, false, false);
+	let send = p.el("send").unwrap();
+	assert!(!p.app.ui.has_class(send, "sf-kbd-tap"), "the desktop keycap stays");
+	assert_eq!(tap_call(&mut p), [Output::Call]);
+}
+
+#[test]
+fn a_phone_draft_or_skip_send_is_submitted_instead_of_starting_a_call() {
+	for ops in [
+		json!([["set","n.input",{"text":"Keep this draft","cursor":15}]]),
+		json!([["set","send",{"role":"omp.composer.skip"}]]),
+		json!([["add","files","n",null,{"id":"files","k":"row","p":{"composerPart":"attachments"},"c":[
+			{"id":"photo","k":"attachment","p":{"name":"photo.png","kind":"image"}}
+		]}]]),
+	] {
+		let mut p = calling(390.0, true, false);
+		p.frame(ops);
+		p.sync();
+		p.pass(400.0);
+		p.view.take();
+		let send = p.el("send").unwrap();
+		assert!(!p.app.ui.has_class(send, "sf-native-call"));
+		let at = p.middle(send);
+		p.tap_at(at);
+		p.sync();
+		let out = p.view.take();
+		assert!(!out.iter().any(|out| matches!(out, Output::Call)), "{out:?}");
+		assert!(
+			out.iter().any(|out| matches!(out, Output::Event(ev)
+				if ev["ev"] == "action" && ev["id"] == "send" && ev["act"] == "submit")),
+			"{out:?}"
+		);
+	}
 }
 
 /// Lets the pane have the keys (`focused`) or lose them, and the fold land.

@@ -1776,7 +1776,7 @@ pub fn back(app: &mut Tern) -> bool {
 		super::phone_hosts::close(app);
 		return true;
 	}
-	if !app.phone_ui.bar.open && super::phone_nav::back(app) {
+	if !app.phone_ui.bar.open && (super::native_call::back(app) || super::phone_nav::back(app)) {
 		return true;
 	}
 	toggle(app);

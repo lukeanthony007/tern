@@ -1591,6 +1591,21 @@ pub(super) struct PaneLink {
 }
 
 impl Link for PaneLink {
+	fn input_generation(&self) -> u64 {
+		self.shared.meta.pull_gen.load(Ordering::Relaxed)
+	}
+
+	fn write_now(&mut self, bytes: &[u8], generation: u64) -> bool {
+		if self.holds_input() || self.input_generation() != generation {
+			return false;
+		}
+		self.shared.send_gen(
+			&Request::Input { pane: self.pane, bytes: Bytes::copy_from_slice(bytes) },
+			generation,
+		);
+		true
+	}
+
 	fn write(&mut self, bytes: &[u8]) {
 		{
 			let mut session = self.shared.session.lock();

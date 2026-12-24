@@ -156,6 +156,16 @@ fn native_call_mouse(pane: &mut Keyboard) -> Vec<Output> {
 	native_call_press(pane, stencil_ui::EventKind::Click, stencil_ui::PointerButton::Primary, 1)
 }
 
+fn native_call_touch(pane: &mut Keyboard) -> Vec<Output> {
+	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let mut touch = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
+	touch.clicks = 1;
+	touch.pointer.kind = stencil_ui::PointerType::Touch;
+	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &touch);
+	pane.sync();
+	pane.view.take()
+}
+
 fn native_call_assert_look(pane: &Keyboard, call: bool) {
 	let send = pane.view.st.borrow().nodes.get("send").unwrap().el;
 	let icon = pane.ui.children(send).iter().find_map(|&child| {
@@ -216,9 +226,11 @@ fn native_call_assert_submit(output: &[Output]) {
 }
 
 #[test]
-fn native_call_only_left_mouse_click_replaces_empty_send() {
+fn native_call_only_primary_mouse_or_touch_click_replaces_empty_send() {
 	let mut pane = native_call_composer();
 	assert_eq!(native_call_mouse(&mut pane), [Output::Call]);
+	// Wide Android tablets keep the desktop compositor, but taps still call.
+	assert_eq!(native_call_touch(&mut pane), [Output::Call]);
 	for (kind, button, clicks) in [
 		(stencil_ui::EventKind::KeyDown, stencil_ui::PointerButton::Primary, 0),
 		(stencil_ui::EventKind::Click, stencil_ui::PointerButton::Primary, 0),
@@ -228,10 +240,10 @@ fn native_call_only_left_mouse_click_replaces_empty_send() {
 		native_call_assert_submit(&native_call_press(&mut pane, kind, button, clicks));
 	}
 	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
-	let mut touch = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
-	touch.clicks = 1;
-	touch.pointer.kind = stencil_ui::PointerType::Touch;
-	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &touch);
+	let mut pen = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
+	pen.clicks = 1;
+	pen.pointer.kind = stencil_ui::PointerType::Pen;
+	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &pen);
 	pane.sync();
 	native_call_assert_submit(&pane.view.take());
 
@@ -241,6 +253,7 @@ fn native_call_only_left_mouse_click_replaces_empty_send() {
 
 	pane.view.set_native_call(false);
 	native_call_assert_submit(&native_call_mouse(&mut pane));
+	native_call_assert_submit(&native_call_touch(&mut pane));
 }
 
 #[test]
@@ -251,6 +264,7 @@ fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
 		pane.view.take();
 		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
+		native_call_assert_submit(&native_call_touch(&mut pane));
 	}
 	for elapsed in [0.0, 10_000.0] {
 		let mut pane = native_call_composer();
@@ -261,6 +275,7 @@ fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
 		pane.sync();
 		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
+		native_call_assert_submit(&native_call_touch(&mut pane));
 
 		// Plain keys normally go straight to OMP. When it asks for typeahead,
 		// the editor holds them locally until the next frame releases them.
@@ -277,6 +292,7 @@ fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
 		pane.sync();
 		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
+		native_call_assert_submit(&native_call_touch(&mut pane));
 	}
 }
 
@@ -294,12 +310,14 @@ fn native_call_preserves_attachments_busy_stop_and_other_editors() {
 		json!([["set","col",{"role":"omp.editor.bash"}]]),
 		json!([["set","col",{"role":"omp.editor.python"}]]),
 		json!([["set","send",{"role":"omp.composer.stop"}]]),
+		json!([["set","send",{"role":"omp.composer.skip"}]]),
 	] {
 		let mut pane = native_call_composer();
 		pane.frame(ops);
 		pane.view.take();
 		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
+		native_call_assert_submit(&native_call_touch(&mut pane));
 	}
 }
 
@@ -322,13 +340,16 @@ fn native_call_returns_after_transient_send_states_clear() {
 
 #[test]
 fn native_call_rechecks_the_document_after_click_before_launching() {
-	let mut pane = native_call_composer();
-	let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
-	let mut event = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
-	event.clicks = 1;
-	super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &event);
-	pane.frame(json!([["set","ed",{"text":"arrived after click","cursor":0}]]));
-	native_call_assert_submit(&pane.view.take());
+	for pointer in [stencil_ui::PointerType::Mouse, stencil_ui::PointerType::Touch] {
+		let mut pane = native_call_composer();
+		let el = pane.view.st.borrow().nodes.get("send").unwrap().el;
+		let mut event = stencil_ui::Event::new(stencil_ui::EventKind::Click, el);
+		event.clicks = 1;
+		event.pointer.kind = pointer;
+		super::run_action(&mut pane.view.st.borrow_mut(), &mut pane.ui, "send", "submit", &event);
+		pane.frame(json!([["set","ed",{"text":"arrived after click","cursor":0}]]));
+		native_call_assert_submit(&pane.view.take());
+	}
 }
 
 #[test]
@@ -410,13 +431,24 @@ fn native_call_waits_for_composition_and_returns_when_cancelled() {
 }
 
 #[test]
+fn native_call_touch_commits_composition_without_starting_a_call() {
+	let mut pane = native_call_composer();
+	let preedit = stencil_ui::input::Preedit { text: "に".into(), cursor: None };
+	pane.view.compose(&mut pane.ui, Some(&preedit));
+	pane.sync();
+	native_call_assert_look(&pane, false);
+	native_call_assert_submit(&native_call_touch(&mut pane));
+}
+
+#[test]
 fn native_call_waveform_restores_send_and_round_trips_device_modes() {
 	let mut pane = native_call_composer();
-	for phone in [true, false, true] {
+	for (phone, compact) in [(true, false), (true, true), (false, false), (true, false)] {
 		let surfaces = pane.screen.surfaces();
 		let surface = surfaces.active_inline().unwrap();
 		let mut environment = env(surfaces, pane.ui.now);
 		environment.phone = phone;
+		environment.compact = compact;
 		pane.view.sync(&mut pane.ui, surface, &environment);
 		native_call_assert_look(&pane, true);
 	}

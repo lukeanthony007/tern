@@ -250,6 +250,19 @@ pub trait DeferredInput: Send {
 pub trait Link: Send {
 	/// Sends input to the program.
 	fn write(&mut self, bytes: &[u8]);
+	/// Identity of the current connection. Links that survive reconnects
+	/// must advance it on loss and scope [`Link::write_now`] to that link.
+	fn input_generation(&self) -> u64 {
+		0
+	}
+	/// Sends only on the same connection, never into held input.
+	fn write_now(&mut self, bytes: &[u8], generation: u64) -> bool {
+		if self.holds_input() || generation != self.input_generation() {
+			return false;
+		}
+		self.write(bytes);
+		true
+	}
 	/// Resizes the program's pseudoterminal to `cols`×`rows` cells covering
 	/// `width`×`height` pixels.
 	fn resize(&mut self, cols: u16, rows: u16, width: u16, height: u16);
@@ -1071,6 +1084,36 @@ impl Terminal {
 	#[must_use]
 	pub fn input_held(&self) -> bool {
 		matches!(&self.backend, Backend::Remote { link, .. } if link.holds_input())
+	}
+
+	/// The connection to bind a later [`Self::send_surface_now`] to.
+	#[must_use]
+	pub fn input_generation(&self) -> u64 {
+		match &self.backend {
+			Backend::Remote { link, .. } => link.input_generation(),
+			#[cfg(native)]
+			Backend::Pty(_) => 0,
+		}
+	}
+
+	/// Sends one validated surface event only to a live mirror on the
+	/// original connection. Never writes to a local shell or holds the
+	/// event to replay after reconnect. `true` means submitted, not acked.
+	#[must_use]
+	pub fn send_surface_now(&mut self, event: &serde_json::Value, generation: u64) -> bool {
+		if !self.is_remote() || self.input_held() || self.input_generation() != generation {
+			return false;
+		}
+		self.flush_replies();
+		let screen = self.state.screen_mut();
+		screen.surface_event(event);
+		let input = screen.take_surface_input();
+		!input.is_empty()
+			&& match &mut self.backend {
+				Backend::Remote { link, .. } => link.write_now(&input, generation),
+				#[cfg(native)]
+				Backend::Pty(_) => false,
+			}
 	}
 
 	/// Whether the far end tells the program's surfaces its size

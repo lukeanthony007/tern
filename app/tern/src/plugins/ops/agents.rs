@@ -265,6 +265,23 @@ fn ready(pane: &Pane, prompt: &str) -> Result<Option<Delivery>, String> {
 	Ok((!omp && pane.plugin.is_none() && pane.at_prompt()).then_some(Delivery::Pty))
 }
 
+/// Prepares an immediate atomic submission, never a queued prompt or PTY input.
+///
+/// The caller must pin the live chat and deliver this event through its
+/// connection-scoped transport. An unready composer is an error, not a retry.
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+pub(crate) fn native_prompt(pane: &Pane, prompt: &str) -> Result<Json, String> {
+	if prompt.trim().is_empty() {
+		return Err(String::from("The spoken prompt is empty."));
+	}
+	match ready(pane, prompt)? {
+		Some(Delivery::Native(event)) => Ok(event),
+		Some(Delivery::Pty) | None => {
+			Err(String::from("This chat cannot accept a native prompt right now."))
+		},
+	}
+}
+
 /// Delivers window-owned prompts once, independently of their launching VM.
 pub fn poll(session: &mut Session) -> bool {
 	let mut changed = false;

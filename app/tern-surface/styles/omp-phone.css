@@ -564,7 +564,8 @@
 		/* Send: a 44px target drawn as the 32px disc it was (the disc its ::before), reaching 12px
 		   into the gap before it and over and under the bar, so it lays out as the disc did and the
 		   bar keeps room for its chips (bar.rs measures where it ends) */
-		.sf-chat-reader:not(.sf-folded) [data-role='omp.composer.send'].sf-kbd-tap {
+		.sf-chat-reader:not(.sf-folded) [data-role='omp.composer.send'].sf-kbd-tap,
+		.sf-chat-reader.sf-folded [data-role='omp.composer.send'].sf-native-call.sf-kbd-tap {
 			position: relative;
 			width: var(--tp-ctl);
 			height: var(--tp-ctl);
@@ -585,6 +586,30 @@
 				margin-left: 12px;
 				width: 16px;
 				height: 16px;
+			}
+		}
+		/* Calling doesn't type: keep its waveform at the folded pill's end, without revealing
+		   ordinary Send or Stop. The usage and caption keep clear of its whole touch target. */
+		.sf-chat-reader.sf-folded .sf-row[data-role='omp.composer.bar']:has(> .sf-native-call) {
+			padding-right: var(--tp-ctl);
+			> .sf-caption {
+				right: max(var(--sf-caption-end, 0px), var(--tp-ctl));
+			}
+			> [data-role='omp.composer.send'].sf-native-call {
+				position: absolute;
+				top: 50%;
+				right: 0;
+				bottom: auto;
+				margin: 0;
+				opacity: 1;
+				transform: translateY(-50%);
+				pointer-events: auto;
+				&::before {
+					left: 6px;
+				}
+				.ico {
+					margin-left: 0;
+				}
 			}
 		}
 		/* + (omp-chat-reader.css): Send's twin at the bar's other end, a 44px target drawn as a

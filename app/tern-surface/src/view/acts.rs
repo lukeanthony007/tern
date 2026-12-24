@@ -166,10 +166,7 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 
 /// The visible prose shared by the reply preview and explicit playback:
 /// direct Markdown children only, never thoughts, tools or hidden content.
-pub(crate) fn read_prose<'a>(
-	doc: &'a Document,
-	answer: &'a Node,
-) -> impl Iterator<Item = &'a Node> {
+pub fn read_prose<'a>(doc: &'a Document, answer: &'a Node) -> impl Iterator<Item = &'a Node> {
 	let visible =
 		part::chat(answer) == Some(part::Chat::Reply) && !Props(answer.props()).flag("hidden");
 	doc.children(answer).filter(move |child| {
@@ -678,7 +675,7 @@ pub fn run_action(st: &mut State, ui: &mut stencil_ui::Document, id: &str, act: 
 	if st.host.native_call
 		&& ev.kind == EventKind::Click
 		&& ev.button == PointerButton::Primary
-		&& ev.pointer.kind == stencil_ui::PointerType::Mouse
+		&& matches!(ev.pointer.kind, stencil_ui::PointerType::Mouse | stencil_ui::PointerType::Touch)
 		&& ev.clicks > 0
 		&& editing::composer_editor(ui, st).is_some_and(|(_, m)| kinds::editor::empty(ui, m))
 		&& st.nodes.get(id).is_some_and(|m| {

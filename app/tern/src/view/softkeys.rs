@@ -284,7 +284,10 @@ pub fn let_go(app: &mut Tern) {
 /// caps type into the pane. A plugin block's pane types only into its
 /// fields: a press on its region or in the margin around it does not.
 fn types(doc: &Document, target: NodeId) -> bool {
-	if doc.closest(target, "[role=option]").is_some() {
+	if doc
+		.closest(target, "[role=option], .sf-native-call")
+		.is_some()
+	{
 		return false;
 	}
 	if doc.closest(target, TYPING).is_some() || doc.closest(target, "#tn-ph-keys").is_some() {

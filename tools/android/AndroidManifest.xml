@@ -20,7 +20,13 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
+    <!-- One utterance for a call, requested at runtime only after tapping Call.
+         The app never saves microphone audio. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- The in-app scanner reads pairing codes; phones without a camera
          still install it. Declaring it has the system refuse the camera
          app's captures (Take Photo) until it is held, so that asks for it

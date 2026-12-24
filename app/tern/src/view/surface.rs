@@ -1152,6 +1152,7 @@ impl Views {
 				!cover
 					&& surface.mode() == SurfaceMode::Inline
 					&& Some(key) == surfaces.live_id()
+					&& (!cfg!(target_os = "android") || surfaces.features().send)
 					&& native_call::available(pane.id),
 			);
 			if switching && Some(key) == tail && surface.chat() {

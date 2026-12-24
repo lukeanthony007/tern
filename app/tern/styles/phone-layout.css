@@ -114,8 +114,10 @@
 	#panel.ph-chat .tn-body {
 		padding-bottom: 0;
 	}
+	/* Beat the stage's .tn-pane .tn-grip rule: its invisible touch target
+	   otherwise intercepts the top center of the chat and call controls. */
 	#panel .tn-focus,
-	.tn-grip {
+	#panel .tn-grip {
 		display: none;
 	}
 	/* a chat's composer at a phone's type size. At rest, folded, it is a

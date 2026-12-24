@@ -8,14 +8,14 @@ mod tests;
 
 use std::sync::Arc;
 
-use audio::Audio;
+pub(super) use audio::Audio;
 use stencil_ui::{Document, NodeId};
 use tern_plugins::replica::slots::{Slot, resolve};
 
 use super::Tern;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+pub(super) enum Phase {
 	Loading,
 	Playing,
 	Paused,
@@ -80,7 +80,7 @@ pub(super) fn start(app: &mut Tern, pane: u64, text: String) {
 		control(app, root, action);
 		return;
 	}
-	pause_others(app, pane);
+	pause_others(app, Some(pane));
 	if let Some(i) = app.readings.iter().position(|r| r.pane == pane) {
 		close(app, i);
 	}
@@ -105,9 +105,13 @@ fn close(app: &mut Tern, i: usize) {
 	app.ui.remove(reading.root);
 }
 
-fn pause_others(app: &mut Tern, pane: u64) {
+pub(super) fn pause_others(app: &mut Tern, except: Option<u64>) {
+	#[cfg(target_os = "android")]
+	if except.is_some() {
+		super::native_call::end(app);
+	}
 	for r in &mut app.readings {
-		if r.pane != pane && matches!(r.phase, Some(Phase::Playing | Phase::Loading)) {
+		if Some(r.pane) != except && matches!(r.phase, Some(Phase::Playing | Phase::Loading)) {
 			if let Some(audio) = &mut r.audio {
 				audio.pause();
 			}
@@ -143,7 +147,7 @@ fn control(app: &mut Tern, root: NodeId, action: Control) {
 			| (Control::Seek(_) | Control::Skip(_), Some(Phase::Finished))
 	) {
 		let pane = app.readings[i].pane;
-		pause_others(app, pane);
+		pause_others(app, Some(pane));
 	}
 	let reading = &mut app.readings[i];
 	match (action, &mut reading.audio) {

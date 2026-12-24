@@ -985,6 +985,28 @@ fn stale_instance_hibernated_and_waking_are_dropped_after_newer_snapshot() {
 }
 
 #[test]
+fn native_call_input_is_never_held_or_retargeted_after_reconnect() {
+	let (client, sent) = recording(wire::PULL_LEVEL, None);
+	let mut link = PaneLink { pane: 4, shared: Arc::clone(&client.shared) };
+	let generation = link.input_generation();
+	client.hold_input(true);
+	assert!(!link.write_now(b"held", generation));
+	assert_eq!(client.held_keys(4), 0);
+	client.shared.end_pending("connection dropped");
+	client.hold_input(false);
+	assert!(!link.write_now(b"old", generation));
+	assert!(link.write_now(b"new", link.input_generation()));
+	let inputs = drain(&sent)
+		.into_iter()
+		.filter_map(|r| match r {
+			Request::Input { bytes, .. } => Some(bytes),
+			_ => None,
+		})
+		.collect::<Vec<_>>();
+	assert_eq!(inputs, [Bytes::from_static(b"new")]);
+}
+
+#[test]
 fn pane_restart_replaces_a_late_wake_atomically_and_supports_older_daemons() {
 	let spawn = Spawn {
 		pane:      4,

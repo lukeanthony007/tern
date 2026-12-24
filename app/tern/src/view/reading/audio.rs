@@ -22,7 +22,7 @@ const MAX_BYTES: u64 = 256 * 1024 * 1024;
 #[cfg(desktop)]
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(120);
 
-pub(super) struct Audio {
+pub(in crate::view) struct Audio {
 	state:  Arc<Mutex<Playback>>,
 	events: flume::Receiver<Result<(), String>>,
 	cancel: Option<flume::Sender<()>>,
@@ -31,7 +31,7 @@ pub(super) struct Audio {
 }
 
 impl Audio {
-	pub(super) fn start(text: Arc<str>, silent: bool) -> Self {
+	pub(in crate::view) fn start(text: Arc<str>, silent: bool) -> Self {
 		let (send, events) = flume::unbounded();
 		let (cancel, cancelled) = flume::bounded(1);
 		let (wake, changes) = flume::bounded(1);
@@ -71,7 +71,7 @@ impl Audio {
 	}
 
 	/// Receives completed chunks without waiting for synthesis or playback.
-	pub(super) fn poll(&mut self) -> Result<Phase, String> {
+	pub(in crate::view) fn poll(&mut self) -> Result<Phase, String> {
 		if let Some(error) = &self.error {
 			return Err(error.clone());
 		}
@@ -85,6 +85,18 @@ impl Audio {
 			return self.fail("Speech generation stopped before finishing the reply.".into());
 		}
 		Ok(self.state.lock().phase())
+	}
+
+	/// Meter the last few milliseconds actually played, not synthesized ahead.
+	#[cfg(target_os = "android")]
+	pub(in crate::view) fn level(&self) -> f32 {
+		let audio = self.state.lock();
+		let end = audio.cursor as usize;
+		let peak = (end.saturating_sub(256)..end)
+			.step_by(4)
+			.map(|frame| audio.sample(frame, 0).abs())
+			.fold(0.0f32, f32::max);
+		(peak * 2.).min(1.)
 	}
 
 	fn fail(&mut self, error: String) -> Result<Phase, String> {

@@ -75,6 +75,52 @@ public final class StencilActivity extends NativeActivity {
         return new SpeechSynthesis(getApplicationContext(), text);
     }
 
+    private static final int SPEECH_PERMISSION = 5;
+    private static final String MICROPHONE_PERMISSION = "android.permission.RECORD_AUDIO";
+    // Main thread only. Keep a cancelled permission request until its answer:
+    // the old dialog must never authorize a new utterance.
+    private SpeechRecognition speechRecognition;
+    private SpeechRecognition speechPermission;
+
+    /** Called by a native worker only after an explicit user call action. */
+    public SpeechRecognition recognizeSpeech() {
+        SpeechRecognition request = new SpeechRecognition(this);
+        request.start();
+        return request;
+    }
+
+    void startSpeechRecognition(SpeechRecognition request) {
+        if (!resumed || isFinishing() || isDestroyed()) {
+            request.interrupted();
+        } else if (speechRecognition != null) {
+            request.fail("Another speech utterance is active; end that call before starting another");
+        } else if (speechPermission != null) {
+            request.fail("The microphone permission dialog is still open; answer it before calling again");
+        } else {
+            speechRecognition = request;
+            if (checkSelfPermission(MICROPHONE_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+                request.listen();
+            } else {
+                speechPermission = request;
+                request.awaitingPermission();
+                try {
+                    requestPermissions(new String[] {MICROPHONE_PERMISSION}, SPEECH_PERMISSION);
+                } catch (RuntimeException error) {
+                    speechPermission = null;
+                    request.fail("Cannot request Microphone access; allow it in the app's Android permissions");
+                }
+            }
+        }
+    }
+
+    void releaseSpeechRecognition(SpeechRecognition request) {
+        if (speechRecognition == request) speechRecognition = null;
+    }
+
+    private void interruptSpeechRecognition() {
+        if (speechRecognition != null) speechRecognition.interrupted();
+    }
+
     private static final int COMMIT = 0;
     private static final int PREEDIT = 1;
     private static final int DELETE = 2;
@@ -1116,7 +1162,19 @@ public final class StencilActivity extends NativeActivity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions,
             int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == StencilNotifications.PERMISSION_REQUEST) {
+        if (requestCode == SPEECH_PERMISSION) {
+            SpeechRecognition request = speechPermission;
+            speechPermission = null;
+            if (request != null && speechRecognition == request && request.active()) {
+                if (grantResults.length > 0
+                        && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    // The permission sheet may answer before onResume.
+                    if (resumed) request.listen();
+                } else {
+                    request.fail("Microphone permission was denied; allow Microphone in the app's Android permissions and tap Call again");
+                }
+            }
+        } else if (requestCode == StencilNotifications.PERMISSION_REQUEST) {
             StencilNotifications.answered(this, grantResults);
         } else if (requestCode == CAPTURE_PERMISSION && pickRequest != 0
                 && pickAwaits == CAPTURE_PERMISSION) {
@@ -1407,16 +1465,29 @@ public final class StencilActivity extends NativeActivity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (speechRecognition != null && speechPermission != speechRecognition) {
+            speechRecognition.listen();
+        }
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        // A runtime permission sheet pauses us too; keep only that request alive.
+        if (speechRecognition != speechPermission) interruptSpeechRecognition();
         super.onPause();
     }
 
     @Override
+    protected void onStop() {
+        interruptSpeechRecognition();
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+        resumed = false;
+        interruptSpeechRecognition();
         if (editor != null) {
             editor.cancelConnection();
         }

@@ -411,7 +411,7 @@ pub use agent::{
 #[cfg(windows)]
 pub use agent::{login_command, register_login_command, unregister_login_command};
 #[cfg(target_os = "android")]
-pub use android::{Host, Proxy};
+pub use android::{Host, Proxy, SpeechEvent, recognize_speech, speech_wav};
 #[cfg(all(feature = "associations", target_os = "linux"))]
 pub use associations::is_current as associations_current;
 #[cfg(all(feature = "associations", windows))]

@@ -6,6 +6,11 @@ mod controls;
 #[cfg(all(target_os = "linux", hosts))]
 mod transport;
 
+#[cfg(target_os = "android")]
+mod mobile;
+#[cfg(any(target_os = "android", all(test, target_os = "linux")))]
+mod turn;
+
 use controls::Action;
 use serde_json::{Value, json};
 use stencil_canvas::view::CanvasView;
@@ -29,7 +34,7 @@ pub(super) fn available(pane: u64) -> bool {
 	#[cfg(not(all(target_os = "linux", hosts)))]
 	{
 		let _ = pane;
-		false
+		cfg!(target_os = "android")
 	}
 }
 
@@ -41,6 +46,11 @@ pub(super) fn start(app: &mut Tern, pane: u64) {
 			failed(&mut app.ui, "End the other call before calling another agent.");
 		}
 		return;
+	}
+	#[cfg(target_os = "android")]
+	if let Err(error) = mobile::start(app, pane) {
+		end(app);
+		failed(&mut app.ui, &error);
 	}
 	#[cfg(all(target_os = "linux", hosts))]
 	if available(pane)
@@ -63,11 +73,17 @@ enum Message {
 	Ended(Result<(), String>),
 }
 
+enum Backend {
+	Worker(flume::Sender<Value>),
+	#[cfg(target_os = "android")]
+	Phone(Box<mobile::Phone>),
+}
+
 pub(super) struct Call {
 	pane:       u64,
 	grid:       GridHandle,
 	nodes:      Nodes,
-	commands:   flume::Sender<Value>,
+	backend:    Backend,
 	state:      Value,
 	started:    f64,
 	chat:       bool,
@@ -150,6 +166,19 @@ fn mount(
 	commands: flume::Sender<Value>,
 	rx: flume::Receiver<Message>,
 ) -> Result<(), String> {
+	mount_page(app, pane, Backend::Worker(commands))?;
+	let root = app.call.as_ref().unwrap().nodes.root;
+	app.ui.receive(root, rx, move |ui, message| {
+		defer(ui, move |app| {
+			if app.call.as_ref().is_some_and(|c| c.nodes.root == root) {
+				receive(app, message);
+			}
+		})
+	});
+	Ok(())
+}
+
+fn mount_page(app: &mut Tern, pane: u64, backend: Backend) -> Result<(), String> {
 	let grid = app
 		.stage
 		.grid_handle(pane)
@@ -224,20 +253,13 @@ fn mount(
 			ui.emit(root, Action::Chat);
 		}
 	});
-	ui.receive(root, rx, move |ui, message| {
-		defer(ui, move |app| {
-			if app.call.as_ref().is_some_and(|c| c.nodes.root == root) {
-				receive(app, message);
-			}
-		})
-	});
 	let mut call = Call {
 		pane,
 		grid,
-		commands,
+		backend,
 		nodes: n,
 		started: ui.now,
-		state: json!({"phase":"connecting"}),
+		state: json!({"phase":"connecting", "phone":cfg!(target_os = "android")}),
 		chat: false,
 		options: false,
 		visible: true,
@@ -285,6 +307,15 @@ fn travel(app: &mut Tern, pane: u64, chat: bool) {
 	}
 }
 
+/// Android Back returns to the chat, where the compact call controls remain.
+pub(super) fn back(app: &mut Tern) -> bool {
+	if !app.call.as_ref().is_some_and(|c| c.visible && !c.chat) {
+		return false;
+	}
+	controls::act(app, Action::Chat);
+	true
+}
+
 fn page(app: &mut Tern, chat: bool) {
 	let Some(c) = &mut app.call else {
 		return;
@@ -300,12 +331,22 @@ fn page(app: &mut Tern, chat: bool) {
 		if let Some(board) = &c.board {
 			board.refresh(ui);
 		}
-	} else if let Some(grid) = c.grid.get(ui) {
+	} else if c.state["phone"] != true
+		&& let Some(grid) = c.grid.get(ui)
+	{
 		ui.focus(grid.input());
+	}
+	if !chat && c.state["phone"] == true {
+		super::softkeys::resume(app, false);
 	}
 }
 
 pub(super) fn sync(app: &mut Tern) {
+	#[cfg(target_os = "android")]
+	if app.call.is_some() && !mobile::current(app) {
+		end(app);
+		return;
+	}
 	let Some(c) = &mut app.call else {
 		return;
 	};
@@ -323,14 +364,14 @@ pub(super) fn sync(app: &mut Tern) {
 	}
 }
 
-fn end(app: &mut Tern) {
+pub(super) fn end(app: &mut Tern) {
 	if app.call.as_ref().is_some_and(|c| c.board.is_some()) {
 		board::closing(app);
 	}
 	let Some(c) = app.call.take() else {
 		return;
 	};
-	let _ = c.commands.try_send(json!({"type":"end"}));
+	c.send(json!({"type":"end"}));
 	let ui = &mut app.ui;
 	if ui.contains(c.nodes.root) {
 		ui.discard(c.nodes.root);
@@ -339,7 +380,8 @@ fn end(app: &mut Tern) {
 		for class in ["call-above", "call-chat", "call-grid"] {
 			ui.remove_class(c.grid.root(), class);
 		}
-		if app.session.focus_id() == Some(c.pane)
+		if c.state["phone"] != true
+			&& app.session.focus_id() == Some(c.pane)
 			&& let Some(g) = c.grid.get(ui)
 		{
 			ui.focus(g.input());

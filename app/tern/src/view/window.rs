@@ -2011,6 +2011,10 @@ impl HasSystem for Tern {
 			},
 			// A phone's app came to the front or left it: what posts follows.
 			SystemEvent::AppPhase(phase) => {
+				#[cfg(target_os = "android")]
+				if *phase == stencil_platform::AppPhase::Background {
+					super::native_call::end(self);
+				}
 				super::notices::phase(self, *phase);
 				return;
 			},

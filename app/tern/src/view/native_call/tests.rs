@@ -13,6 +13,158 @@ fn run(session: &mut Session<Tern>, line: &str) {
 		.unwrap_or_else(|error| panic!("{line}: {error}"));
 }
 
+/// Replay OMP's real idle composer and a turn including the user's action
+/// footer and streamed Markdown. Only the settled answer should be read.
+#[test]
+fn native_call_tracks_the_real_omp_composer_through_a_streamed_turn() {
+	use stencil_term::{Config, Inbox, Screen, Terminal};
+
+	use crate::{
+		session::{Session, tests::Played},
+		settings::Settings,
+		view::surface::recorded,
+	};
+
+	let mut app = Tern::new(Session::new(Settings::default(), std::env::temp_dir(), true));
+	let id = app.session.focus_id().unwrap();
+	let mut screen = Screen::with_config(80, 24, Config { surfaces: true, ..Config::default() });
+	let idle = include_str!("../../../goldens/fixtures/omp-idle.jsonl")
+		.lines()
+		.take_while(|line| !line.contains(r#""verb":"x""#))
+		.collect::<Vec<_>>()
+		.join("\n");
+	screen.feed(&recorded(&idle));
+	screen.feed(b"\x1b]7501;state=idle:app=omp\x07");
+	let pane = app.session.pane_mut(id).unwrap();
+	pane.agent.listed_omp_session = Some("/tmp/call.jsonl".into());
+	pane.term = Some(Terminal::remote(screen, Played, &Inbox::new()));
+	assert!(super::turn::available(pane));
+	let mut turn =
+		super::turn::Turn::submit(&mut app, id, "Fix the build, then **explain** it").unwrap();
+	let mut seq = 3;
+	for line in include_str!("../../../goldens/fixtures/omp-transcript-user.jsonl").lines() {
+		let msg: serde_json::Value = serde_json::from_str(line).unwrap();
+		let Some(ops) = msg["body"]["ops"].as_array() else {
+			continue;
+		};
+		let ops: Vec<_> = ops
+			.iter()
+			.filter(|op| matches!(op[1].as_str(), Some("p" | "r" | "r.t0")))
+			.collect();
+		if ops.is_empty() {
+			continue;
+		}
+		seq += 1;
+		let screen = app
+			.session
+			.pane_mut(id)
+			.unwrap()
+			.term
+			.as_mut()
+			.unwrap()
+			.screen_mut();
+		if seq == 4 {
+			screen.feed(b"\x1b]7501;state=working:app=omp\x07");
+		}
+		let body = json!({"sf":"s:1","s":seq,"ops":ops});
+		screen.feed(format!("\x1b_tsp;f;{body}\x1b\\").as_bytes());
+		app.session.poll();
+		assert_eq!(turn.poll(&app, id).unwrap(), None);
+	}
+	app.session
+		.pane_mut(id)
+		.unwrap()
+		.term
+		.as_mut()
+		.unwrap()
+		.screen_mut()
+		.feed(b"\x1b]7501;state=done:app=omp\x07");
+	app.session.poll();
+	assert_eq!(turn.poll(&app, id).unwrap().as_deref(), Some("Sure — the frame loop is fine."));
+}
+
+#[test]
+fn native_call_phone_controls_fit_and_taps_return_to_the_same_chat() {
+	let tmp = tempfile::tempdir().unwrap();
+	let out = std::env::var_os("STYLE_CALL_SHOTS").map_or_else(|| tmp.path().to_owned(), Into::into);
+	let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/goldens/fixtures/omp-idle.jsonl");
+	let mut session =
+		Session::<Tern>::new(vec!["--dir".into(), tmp.path().display().to_string()]).unwrap();
+	let tap = |session: &mut Session<Tern>, selector: &str| {
+		let ui = &mut session.app().ui;
+		let node = ui.query_all(selector).unwrap()[0];
+		let at = ui.rect_now(node).raw().center();
+		let hit = ui.hit_test(at.x, at.y).unwrap();
+		assert!(
+			ui.inclusive_ancestors(hit).any(|n| n == node),
+			"{selector} at {at:?} hit {:?} instead: {:?}",
+			ui.rect_now(hit).raw(),
+			ui.inclusive_ancestors(hit)
+				.map(|n| stencil_devtools::node::describe(ui, n))
+				.collect::<Vec<_>>()
+		);
+		run(session, &format!("touch down 1 {} {}", at.x, at.y));
+		run(session, &format!("touch up 1 {} {}", at.x, at.y));
+		run(session, "wait 650");
+	};
+	for (width, height, dark, suffix) in [(390., 844., true, "-dark"), (320., 640., false, "-light")]
+	{
+		session
+			.open("phone-call", out.clone(), Viewport { width, height, scale: 1. }, dark, suffix)
+			.unwrap();
+		for line in [
+			"phone on",
+			"ready",
+			&format!("surface-play {fixture:?} until 3"),
+			"wait 700",
+			"shot idle",
+		] {
+			run(&mut session, line);
+		}
+		let app = session.app();
+		let pane = app.session.focus_id().unwrap();
+		let original = app.stage.grid_handle(pane).unwrap();
+		let (commands, rx) = flume::bounded(12);
+		let (_events, events) = flume::bounded(2);
+		super::mount(app, pane, commands, events).unwrap();
+		for phase in ["listening", "hearing", "speaking"] {
+			super::receive(
+				session.app(),
+				Message::Event(json!({
+					"type":"state", "phase":phase, "level":0.8, "phone":true
+				})),
+			);
+			run(&mut session, "wait 700");
+			run(&mut session, &format!("shot {phase}"));
+		}
+		let ui = &session.app().ui;
+		for button in ui.query_all(".tn-call-controls button").unwrap() {
+			let rect = ui.rect_now(button).raw();
+			assert!(
+				rect.w >= 44.
+					&& rect.h >= 44.
+					&& rect.x >= 0.
+					&& rect.x + rect.w <= width
+					&& rect.y + rect.h <= height,
+				"{rect:?}"
+			);
+		}
+		tap(&mut session, ".tn-call-controls [title='Stop speaking']");
+		tap(&mut session, ".tn-call-controls [title='Mute']");
+		let commands: Vec<_> = rx.try_iter().collect();
+		assert!(commands.iter().any(|v| v["type"] == "hush"));
+		assert!(commands.iter().any(|v| v["type"] == "mute"));
+		tap(&mut session, ".tn-call-chat");
+		assert!(session.app().call.as_ref().unwrap().chat);
+		run(&mut session, "shot minimized");
+		tap(&mut session, ".tn-call-return");
+		assert!(!session.app().call.as_ref().unwrap().chat);
+		tap(&mut session, ".tn-call-controls .tn-call-end");
+		assert!(session.app().call.is_none());
+		assert_eq!(session.app().stage.grid_handle(pane), Some(original));
+	}
+}
+
 #[cfg(native)]
 fn whiteboard(app: &mut Tern, pane: u64, body: &str) {
 	use tern_carly::{Call, Origin};

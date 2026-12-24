@@ -57,6 +57,9 @@ pub(super) fn act(app: &mut Tern, action: Action) {
 			}
 			c.send(json!({"type":"watch","task":task}));
 		},
+		#[cfg(target_os = "android")]
+		Action::Command(kind) => super::mobile::control(app, kind),
+		#[cfg(not(target_os = "android"))]
 		Action::Command(kind) => c.send(json!({"type":kind})),
 		Action::Playback(key) => c.send(json!({"type":"playback","action":key})),
 		Action::Volume(change) => {
@@ -70,7 +73,12 @@ pub(super) fn act(app: &mut Tern, action: Action) {
 
 impl Call {
 	pub(super) fn send(&self, command: Value) {
-		if let Err(flume::TrySendError::Full(_)) = self.commands.try_send(command) {
+		let commands = match &self.backend {
+			super::Backend::Worker(commands) => commands,
+			#[cfg(target_os = "android")]
+			super::Backend::Phone(_) => return,
+		};
+		if let Err(flume::TrySendError::Full(_)) = commands.try_send(command) {
 			tracing::warn!("Style call worker is not accepting controls");
 		}
 	}
@@ -92,6 +100,7 @@ impl Call {
 		let status = match phase {
 			"listening" | "hearing" => "Listening",
 			"writing" => "Transcribing",
+			"opening" => "Starting microphone",
 			"working" => "Thinking",
 			"speaking" if s["paused"] == true => "Paused",
 			"speaking" => "Speaking",
@@ -105,13 +114,15 @@ impl Call {
 		let video = s["video"].as_str();
 		let camera = video == Some("camera");
 		let screen = video == Some("screen");
-		let share = s["canShare"] != false;
+		let phone = s["phone"] == true;
+		let share = !phone && s["canShare"] != false;
 		let draw = if self.drawing {
 			"Hide canvas"
 		} else {
 			"Show canvas"
 		};
 		let error = s["error"].as_str().unwrap_or_default();
+		doc.toggle_class(n.root, "tn-call-phone", phone);
 		doc.set_text(n.phase, status);
 		doc.set_attr(n.activity, "hidden", !self.presenting && !self.drawing);
 		doc.set_text(n.summary, status);
@@ -146,9 +157,13 @@ impl Call {
 				if share || screen {
 					<button class:on={screen} title={if screen { "Stop sharing screen" } else { "Share screen" }} on:click={Command("screen")}><i:monitor/></button>
 				}
-				<button class:on={self.drawing} title={draw} on:click={Action::Canvas}><i:brush-pen/></button>
-				<button class="tn-call-to-chat" title="Open chat" on:click={Action::Chat}><i:message/></button>
-				<button title="More options" class:on={self.options} on:click={Action::Options}><i:more/></button>
+				if !phone {
+					<button class:on={self.drawing} title={draw} on:click={Action::Canvas}><i:brush-pen/></button>
+					<button class="tn-call-to-chat" title="Open chat" on:click={Action::Chat}><i:message/></button>
+					<button title="More options" class:on={self.options} on:click={Action::Options}><i:more/></button>
+				} else if phase == "speaking" {
+					<button title="Stop speaking" aria-label="Stop speaking" on:click={Command("hush")}><i:stop/></button>
+				}
 				<button title="End call" class="tn-call-end" on:click={Action::End}><i:phone/></button>
 			</div>
 		);

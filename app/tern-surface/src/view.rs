@@ -172,7 +172,7 @@ pub(crate) use self::{
 	walk::*,
 };
 pub use self::{
-	acts::{click_selected, run_action, run_item_action},
+	acts::{click_selected, read_prose, run_action, run_item_action},
 	composer::FOLD_MS,
 	editing::{Attachment, AttachmentKind, Draft, LocalDraft, commit_composition},
 	isolate::isolating,

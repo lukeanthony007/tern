@@ -266,6 +266,16 @@
 		.ico { width: 15px; height: 15px; }
 	}
 	&.reading .tn-call-mini { display: flex; }
+	&.tn-call-phone {
+		.tn-call-head button, .tn-call-controls button, .tn-call-mini button {
+			min-width: 44px;
+			min-height: 44px;
+		}
+		.tn-call-controls {
+			gap: 12px;
+			margin-bottom: max(22px, var(--tn-home, 0px));
+		}
+	}
 	.tn-call-options {
 		position: absolute;
 		bottom: 80px;

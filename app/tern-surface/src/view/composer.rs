@@ -8,8 +8,8 @@ use stencil_ui::css::Transform;
 use super::*;
 
 impl View {
-	/// Enables the host's call on left-clicking an idle, empty OMP Send.
-	/// The host must restrict this to panes it can call locally.
+	/// Enables the host's call on clicking or tapping an idle, empty OMP Send.
+	/// The host must restrict this to panes it can call.
 	pub fn set_native_call(&mut self, enabled: bool) {
 		let mut st = self.st.borrow_mut();
 		if st.host.native_call != enabled {
@@ -97,7 +97,9 @@ pub(super) fn sync_call(cx: &mut Cx<'_>) -> bool {
 			let icon = if ready {
 				Some(Icon::Waveform)
 			} else {
-				Props(send.props()).str("name").and_then(crate::icons::named)
+				Props(send.props())
+					.str("name")
+					.and_then(crate::icons::named)
 			};
 			kinds::chips::set_icon(cx.ui, el, icon);
 			cx.ui.toggle_class(el, "sf-native-call", ready);
@@ -138,6 +140,7 @@ pub(super) fn sync_call(cx: &mut Cx<'_>) -> bool {
 		cx.ui.remove_attr(el, "aria-description");
 	}
 	cx.st.host.call_label = ready;
+	cx.st.composer.bar.refit();
 	true
 }
 
