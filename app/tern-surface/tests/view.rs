@@ -40,7 +40,7 @@ fn phone_select_text_closes_on_the_first_outside_touch() {
 	pane.lift(at);
 	pane.sync();
 	pane.pass(600.0);
-	let row = all(&pane, ".sf-hold-row")[0];
+	let row = *all(&pane, ".sf-hold-row").last().unwrap();
 	let at = pane.app.ui.rect(row).raw().center();
 	pane.tap_at(at);
 	pane.sync();
@@ -54,6 +54,165 @@ fn phone_select_text_closes_on_the_first_outside_touch() {
 	assert!(all(&pane, ".sf-hold").is_empty());
 	pane.lift(outside);
 	assert!(pane.events().is_empty());
+}
+
+fn open_phone_reply_hold(pane: &mut Pane, id: &str) -> Vec<NodeId> {
+	let at = pane.app.ui.rect(pane.el(id).unwrap()).raw().center();
+	pane.hold_at(at);
+	pane.lift(at);
+	pane.sync();
+	pane.pass(600.0);
+	all(pane, ".sf-hold-row")
+}
+
+#[cfg(any(desktop, target_os = "android"))]
+#[test]
+fn phone_reply_hold_reads_visible_plain_text_and_preserves_program_actions() {
+	for source in ["hold", "footer", "neither"] {
+		let mut pane = Pane::new();
+		pane.phone = true;
+		let root = pane.app.ui.root();
+		pane.app.ui.add_class(root, "tn-phone");
+		pane.app.ui.set_viewport(390.0, 844.0, 1.0);
+		let mut reply = json!({"id":"reply","k":"col","p":{"role":"omp.assistant"},"c":[
+			{"id":"first","k":"md","p":{"text":"**Visible answer** with [a link](https://example.com)."}},
+			{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
+			{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
+			{"id":"empty","k":"md","p":{"text":" \n\t "}},
+			{"id":"tool","k":"tool","p":{"name":"bash","title":"Tool material"},"c":[
+				{"id":"tool-md","k":"md","p":{"text":"Tool output"}}
+			]},
+			{"id":"wrapped","k":"col","c":[
+				{"id":"nested","k":"md","p":{"text":"Not answer markdown"}}
+			]},
+			{"id":"last","k":"md","p":{"text":"Last paragraph."}}
+		]});
+		match source {
+			"hold" => {
+				reply["p"]["actions"] = json!({"hold":[
+					{"id":"copy-answer","label":"Copy reply","icon":"copy"},
+					{"id":"retry-turn","label":"Retry turn","icon":"refresh"},
+					{"id":"fork-turn","label":"Fork from here","icon":"branch","detail":"New session"}
+				]});
+			},
+			"footer" => reply["c"].as_array_mut().unwrap().push(json!({
+				"id":"footer","k":"row","p":{"role":"omp.turn.usage"},"c":[
+					{"id":"copy","k":"icon","p":{"role":"omp.turn.copy","name":"copy","actions":{"click":"copy-answer"}}},
+					{"id":"usage","k":"text","p":{"text":"Usage: 100 tokens"}}
+				]
+			})),
+			_ => {},
+		}
+		pane.main(&[reply]);
+		assert!(pane.view.take().is_empty(), "mounting is silent");
+		assert!(all(&pane, "[data-role='omp.turn.read']").is_empty(), "no phone footer");
+		let rows = open_phone_reply_hold(&mut pane, "first");
+		let labels = all(&pane, ".sf-hold-label")
+			.into_iter()
+			.map(|el| pane.app.ui.text_content(el))
+			.collect::<Vec<_>>();
+		let expected = match source {
+			"hold" => {
+				vec!["Copy reply", "Read message", "Retry turn", "Fork from here", "Select text…"]
+			},
+			"footer" => vec!["Copy reply", "Read message", "Select text…"],
+			_ => vec!["Read message", "Select text…"],
+		};
+		assert_eq!(labels, expected, "{source}");
+		assert!(
+			pane
+				.view
+				.take()
+				.iter()
+				.all(|out| matches!(out, Output::Haptic(_))),
+			"opening the menu never reads"
+		);
+		let read = rows[usize::from(source != "neither")];
+		let at = pane.app.ui.rect(read).raw().center();
+		pane.tap_at(at);
+		pane.sync();
+		assert_eq!(
+			pane.view.take(),
+			[
+				Output::ReadAloud("Visible answer with a link.\n\nLast paragraph.".into()),
+				Output::Haptic(tern_surface::Haptic::Selection),
+			],
+			"{source}"
+		);
+		pane.pass(600.0);
+		assert!(all(&pane, ".sf-hold").is_empty(), "choosing Read message closes the menu");
+		assert!(pane.events().is_empty(), "playback stays local");
+
+		if source != "neither" {
+			let rows = open_phone_reply_hold(&mut pane, "first");
+			pane.view.take();
+			let at = pane.app.ui.rect(rows[0]).raw().center();
+			pane.tap_at(at);
+			pane.sync();
+			let id = if source == "hold" { "reply" } else { "copy" };
+			assert_eq!(pane.events(), [json!({"ev":"action","id":id,"act":"copy-answer","sf":"s1"})]);
+			pane.pass(600.0);
+		}
+		if source == "hold" {
+			let rows = open_phone_reply_hold(&mut pane, "first");
+			pane.view.take();
+			let at = pane.app.ui.rect(rows[2]).raw().center();
+			pane.tap_at(at);
+			pane.sync();
+			assert_eq!(pane.events(), [
+				json!({"ev":"action","id":"reply","act":"retry-turn","sf":"s1"})
+			]);
+		}
+	}
+}
+
+#[test]
+fn phone_hold_does_not_offer_reading_for_nonreply_or_empty_prose() {
+	for (role, content) in [
+		(
+			"omp.user",
+			json!([
+				{"id":"body","k":"md","p":{"text":"User prompt"}}
+			]),
+		),
+		(
+			"omp.thinking",
+			json!([
+				{"id":"body","k":"md","p":{"text":"Private reasoning"}}
+			]),
+		),
+		(
+			"omp.assistant",
+			json!([
+				{"id":"body","k":"text","p":{"text":"Hold here"}},
+				{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
+				{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
+				{"id":"empty","k":"md","p":{"text":" \n\t "}}
+			]),
+		),
+	] {
+		let mut pane = Pane::new();
+		pane.phone = true;
+		let root = pane.app.ui.root();
+		pane.app.ui.add_class(root, "tn-phone");
+		pane.main(&[json!({"id":"reply","k":"col","p":{"role":role,"actions":{"hold":[
+			{"id":"copy-answer","label":"Copy reply","icon":"copy"}
+		]}},"c":content})]);
+		open_phone_reply_hold(&mut pane, "body");
+		assert!(
+			all(&pane, ".sf-hold-label")
+				.into_iter()
+				.all(|el| pane.app.ui.text_content(el) != "Read message"),
+			"{role}"
+		);
+		assert!(
+			pane
+				.view
+				.take()
+				.iter()
+				.all(|out| matches!(out, Output::Haptic(_)))
+		);
+	}
 }
 
 #[cfg(desktop)]

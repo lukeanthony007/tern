@@ -212,6 +212,10 @@
 	.sf-chat-reader .sf-caption {
 		font-size: 15px;
 	}
+	/* Keep a playing reply from intercepting the choices on another. */
+	.tn-body:has(.sf-hold) > .reading-player {
+		display: none;
+	}
 	/* held, a chat's composer lists its agents (surface agents.rs `list`) on a menu rising out of
 	   it as one body, as what the Dock layout opens stands on the dock (dock.css): it buds from
 	   the composer where the finger held, as wide as it, rests on a neck with concave fillets

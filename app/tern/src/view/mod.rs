@@ -170,7 +170,7 @@ pub mod quick;
 pub mod quicklook;
 mod reactive;
 pub mod read;
-#[cfg(desktop)]
+#[cfg(any(desktop, target_os = "android"))]
 mod reading;
 #[cfg(native)]
 pub mod received;
@@ -634,7 +634,7 @@ pub struct Tern {
 	/// Carly, the assistant: her pill, last answer and agent.
 	pub carly:                carly::Carly,
 	/// Open read-aloud players, keyed by the originating pane.
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	readings:                 Vec<reading::Reading>,
 	/// The window half of this machine's plugins ([`crate::plugins`]).
 	pub plugins:              crate::plugins::Window,
@@ -960,7 +960,7 @@ impl Tern {
 			scan: scan::Sheet::default(),
 			git,
 			carly: carly::Carly::default(),
-			#[cfg(desktop)]
+			#[cfg(any(desktop, target_os = "android"))]
 			readings: Vec::new(),
 			#[cfg(native)]
 			plugins: crate::plugins::Window::default(),

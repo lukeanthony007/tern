@@ -61,19 +61,11 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 			"surface-read-aloud" if Props(node.props()).str("role") == Some("omp.turn.copy") => {
 				if let Some(answer) = read_answer(cx.doc(), node) {
 					let mut text = String::new();
-					for child in cx.doc().children(answer) {
-						if child.kind() != Kind::Md
-							|| is_thought(child)
-							|| Props(child.props()).flag("hidden")
-						{
-							continue;
+					for child in read_prose(cx.doc(), answer) {
+						if !text.is_empty() {
+							text.push_str("\n\n");
 						}
-						if let Some(source) = Props(child.props()).str("text") {
-							if !text.is_empty() {
-								text.push_str("\n\n");
-							}
-							text.push_str(source);
-						}
+						text.push_str(child.text());
 					}
 					text.truncate(text.trim_end().len());
 					let leading = text.len() - text.trim_start().len();
@@ -170,6 +162,23 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 			_ => send_action(cx, &id, node, &act, None, mods),
 		}
 	}
+}
+
+/// The visible prose shared by the reply preview and explicit playback:
+/// direct Markdown children only, never thoughts, tools or hidden content.
+pub(crate) fn read_prose<'a>(
+	doc: &'a Document,
+	answer: &'a Node,
+) -> impl Iterator<Item = &'a Node> {
+	let visible =
+		part::chat(answer) == Some(part::Chat::Reply) && !Props(answer.props()).flag("hidden");
+	doc.children(answer).filter(move |child| {
+		visible
+			&& child.kind() == Kind::Md
+			&& !is_thought(child)
+			&& !Props(child.props()).flag("hidden")
+			&& !child.text().trim().is_empty()
+	})
 }
 
 /// The copy footer's reply, never a prompt, thought or tool.

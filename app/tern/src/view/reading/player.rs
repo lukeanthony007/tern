@@ -62,6 +62,7 @@ fn anchor(
 pub(super) fn mount(doc: &mut Document, body: NodeId) -> NodeId {
 	let root = doc.create(Tag::Div);
 	doc.add_class(root, "reading-player");
+	doc.toggle_class(root, "phone", doc.has_class(doc.root(), "tn-phone"));
 	doc.add_class(root, "rd-glass");
 	doc.set_attr(root, "role", "region");
 	doc.set_attr(root, "aria-label", "Read aloud player");

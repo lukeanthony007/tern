@@ -3,6 +3,8 @@
 
 mod audio;
 mod player;
+#[cfg(all(test, desktop))]
+mod tests;
 
 use std::sync::Arc;
 
@@ -55,16 +57,27 @@ pub(super) fn start(app: &mut Tern, pane: u64, text: String) {
 	else {
 		return;
 	};
+	let phone = super::phone::on(app);
 	if let Some(reading) = app
 		.readings
-		.iter()
+		.iter_mut()
 		.find(|r| r.pane == pane && r.text.as_deref() == Some(&text))
 	{
+		// A hold offers Read message, not a stop toggle. Bring the existing
+		// player back without interrupting a reply already playing.
+		if phone {
+			reading.expanded = true;
+			if matches!(reading.phase, Some(Phase::Loading | Phase::Playing)) {
+				player::sync(&mut app.ui, reading);
+				return;
+			}
+		}
+		let root = reading.root;
 		let action = match reading.phase {
 			Some(Phase::Failed | Phase::Finished | Phase::Paused) => Control::Toggle,
 			_ => Control::Close,
 		};
-		control(app, reading.root, action);
+		control(app, root, action);
 		return;
 	}
 	pause_others(app, pane);
@@ -72,7 +85,7 @@ pub(super) fn start(app: &mut Tern, pane: u64, text: String) {
 		close(app, i);
 	}
 	let root = player::mount(&mut app.ui, body);
-	let mut reading = Reading { pane, root, ..Reading::default() };
+	let mut reading = Reading { pane, root, expanded: phone, ..Reading::default() };
 	reading.title = text
 		.lines()
 		.next()

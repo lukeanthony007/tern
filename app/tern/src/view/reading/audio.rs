@@ -1,13 +1,13 @@
 //! Local speech synthesis on a worker, with native, seekable PCM playback.
 
+#[cfg(desktop)]
 use std::{
 	fs::{self, File},
 	io::{Read, Write},
-	ops::Range,
 	process::{Child, Stdio},
-	sync::Arc,
-	time::{Duration, Instant},
+	time::Instant,
 };
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
 use stencil_platform::audio::LiveOutput;
@@ -19,6 +19,7 @@ use super::Phase;
 const FIRST_CHARS: usize = 450;
 const CHUNK_CHARS: usize = 1_500;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
+#[cfg(desktop)]
 const SYNTHESIS_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(super) struct Audio {
@@ -372,11 +373,13 @@ fn passage(text: &str, chars: usize) -> (&str, &str) {
 
 /// Owns the child until reaped, even when a file operation or cancellation
 /// fails.
+#[cfg(desktop)]
 struct Synthesis {
 	child:  Child,
 	reaped: bool,
 }
 
+#[cfg(desktop)]
 impl Drop for Synthesis {
 	fn drop(&mut self) {
 		if self.reaped {
@@ -396,6 +399,7 @@ impl Drop for Synthesis {
 	}
 }
 
+#[cfg(desktop)]
 fn private_file(path: &std::path::Path) -> Result<File, String> {
 	let mut options = fs::OpenOptions::new();
 	options.write(true).create(true).truncate(true);
@@ -416,13 +420,14 @@ fn synthesize(
 	playback: &Arc<Mutex<Playback>>,
 	wake: &flume::Sender<()>,
 ) -> Result<(), String> {
+	#[cfg(desktop)]
 	let dir = tempfile::Builder::new()
 		.prefix("tern-reading-")
 		.tempdir()
 		.map_err(|error| format!("Could not create a private speech directory: {error}"))?;
-	let input = dir.path().join("text.txt");
-	let output = dir.path().join("speech.wav");
-	let errors = dir.path().join("stderr.txt");
+	#[cfg(desktop)]
+	let [input, output, errors] =
+		["text.txt", "speech.wav", "stderr.txt"].map(|name| dir.path().join(name));
 	let mut remaining = text;
 	let mut total = 0;
 	while !remaining.is_empty() {
@@ -434,85 +439,93 @@ fn synthesize(
 		if part.trim().is_empty() {
 			continue;
 		}
-		private_file(&input)?
-			.write_all(part.as_bytes())
-			.map_err(|error| format!("Could not write the reply for speech: {error}"))?;
-		// Never mistake a preceding passage's WAV for this one's output.
-		if output.exists() {
-			fs::remove_file(&output)
-				.map_err(|error| format!("Could not replace speech audio: {error}"))?;
-		}
-		let mut command = crate::omp::carly_command()
-			.map_err(|_| "Read aloud needs an installed omp with local speech support.".to_owned())?;
-		command
-			.args(["say", "--file"])
-			.arg(&input)
-			.arg("--out")
-			.arg(&output)
-			.stdin(Stdio::null())
-			.stdout(Stdio::null())
-			.stderr(private_file(&errors)?);
-		#[cfg(unix)]
-		{
-			use std::os::unix::process::CommandExt;
-			command.process_group(0);
-		}
-		let mut child = Synthesis {
-			child:  command
-				.spawn()
-				.map_err(|error| format!("Could not start omp say: {error}"))?,
-			reaped: false,
-		};
-		let started = Instant::now();
-		let status = loop {
-			if let Some(status) = child
-				.child
-				.try_wait()
-				.map_err(|error| format!("Could not check speech generation: {error}"))?
+		#[cfg(target_os = "android")]
+		let bytes = stencil_platform::android::speech_wav(part, || cancel.is_disconnected())?;
+		#[cfg(desktop)]
+		let bytes = {
+			private_file(&input)?
+				.write_all(part.as_bytes())
+				.map_err(|error| format!("Could not write the reply for speech: {error}"))?;
+			// Never mistake a preceding passage's WAV for this one's output.
+			if output.exists() {
+				fs::remove_file(&output)
+					.map_err(|error| format!("Could not replace speech audio: {error}"))?;
+			}
+			let mut command = crate::omp::carly_command().map_err(|_| {
+				"Read aloud needs an installed omp with local speech support.".to_owned()
+			})?;
+			command
+				.args(["say", "--file"])
+				.arg(&input)
+				.arg("--out")
+				.arg(&output)
+				.stdin(Stdio::null())
+				.stdout(Stdio::null())
+				.stderr(private_file(&errors)?);
+			#[cfg(unix)]
 			{
-				child.reaped = true;
-				break status;
+				use std::os::unix::process::CommandExt;
+				command.process_group(0);
 			}
-			if fs::metadata(&output).is_ok_and(|file| file.len() > MAX_BYTES - total)
-				|| fs::metadata(&errors).is_ok_and(|file| file.len() > 1024 * 1024)
-			{
-				return Err("The speech generator exceeded the reading file size limit.".into());
+			let mut child = Synthesis {
+				child:  command
+					.spawn()
+					.map_err(|error| format!("Could not start omp say: {error}"))?,
+				reaped: false,
+			};
+			let started = Instant::now();
+			let status = loop {
+				if let Some(status) = child
+					.child
+					.try_wait()
+					.map_err(|error| format!("Could not check speech generation: {error}"))?
+				{
+					child.reaped = true;
+					break status;
+				}
+				if fs::metadata(&output).is_ok_and(|file| file.len() > MAX_BYTES - total)
+					|| fs::metadata(&errors).is_ok_and(|file| file.len() > 1024 * 1024)
+				{
+					return Err("The speech generator exceeded the reading file size limit.".into());
+				}
+				if started.elapsed() >= SYNTHESIS_TIMEOUT {
+					return Err(
+						"Generating speech for one passage took longer than two minutes. Try reading \
+						 the reply again."
+							.into(),
+					);
+				}
+				match cancel.recv_timeout(Duration::from_millis(25)) {
+					Err(flume::RecvTimeoutError::Timeout) => {},
+					_ => return Ok(()),
+				}
+			};
+			drop(child);
+			let mut detail = String::new();
+			File::open(&errors)
+				.and_then(|file| file.take(4096).read_to_string(&mut detail))
+				.map_err(|error| format!("Could not read the speech generator's result: {error}"))?;
+			if !status.success() {
+				return Err(format!(
+					"The local speech generator failed ({status}). Check that omp speech is available \
+					 and try again."
+				));
 			}
-			if started.elapsed() >= SYNTHESIS_TIMEOUT {
-				return Err(
-					"Generating speech for one passage took longer than two minutes. Try reading the \
-					 reply again."
-						.into(),
-				);
+			if detail.contains("nothing speakable") {
+				continue;
 			}
-			match cancel.recv_timeout(Duration::from_millis(25)) {
-				Err(flume::RecvTimeoutError::Timeout) => {},
-				_ => return Ok(()),
+			let size = fs::metadata(&output)
+				.map_err(|error| format!("omp say produced no readable speech audio: {error}"))?
+				.len();
+			if size > MAX_BYTES - total {
+				return Err("Speech audio exceeded the 256 MiB reading limit.".into());
 			}
+			fs::read(&output).map_err(|error| format!("Could not read speech audio: {error}"))?
 		};
-		drop(child);
-		let mut detail = String::new();
-		File::open(&errors)
-			.and_then(|file| file.take(4096).read_to_string(&mut detail))
-			.map_err(|error| format!("Could not read the speech generator's result: {error}"))?;
-		if !status.success() {
-			return Err(format!(
-				"The local speech generator failed ({status}). Check that omp speech is available and \
-				 try again."
-			));
-		}
-		if detail.contains("nothing speakable") {
-			continue;
-		}
-		let size = fs::metadata(&output)
-			.map_err(|error| format!("omp say produced no readable speech audio: {error}"))?
-			.len();
-		total += size;
-		if size == 0 || total > MAX_BYTES {
+		total += bytes.len() as u64;
+		if bytes.is_empty() || total > MAX_BYTES {
 			return Err("Speech audio was empty or exceeded the 256 MiB reading limit.".into());
 		}
-		let bytes =
-			fs::read(&output).map_err(|error| format!("Could not read speech audio: {error}"))?;
 		if cancel.is_disconnected() {
 			return Ok(());
 		}
@@ -689,6 +702,7 @@ mod tests {
 		assert_eq!(joined, text);
 	}
 
+	#[cfg(desktop)]
 	/// Opt-in: real local omp synthesis, native silent output, no speakers.
 	#[test]
 	#[ignore = "requires installed omp speech setup; synthesizes locally, never uses speakers"]

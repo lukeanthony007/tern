@@ -182,6 +182,15 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.rd-balance { width: 40px; flex: none; }
+	/* The phone shell keeps these hit targets finger-sized. */
+	:scope.phone {
+		--rd-w: 248px;
+		&.expanded { --rd-w: calc(100% - 24px); }
+		.rd-button:not([hidden]) { width: 44px; height: 44px; }
+		.rd-controls { gap: 4px; }
+		.rd-balance { width: 44px; }
+		.rd-seek { --sld-h: 36px; }
+	}
 }
 
 @keyframes rdWave {

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds Tern for Android and packages target/android/Tern.apk.
 #
-#   tools/android/build.sh [--release | --profile NAME] [--debuggable]
+#   tools/android/build.sh [--release | --profile NAME] [--debuggable] [--style]
 #                          [--target TRIPLE] [-- CARGO_ARGS...]
 #
+# --style installs the Style fork alongside a store-signed Tern without
+# replacing its pairing or using the store app's content providers.
 # --target picks the ABI: aarch64-linux-android (the default; phones and the
 # Apple Silicon emulator, lib/arm64-v8a) or x86_64-linux-android (Chromebooks
 # and the x86_64 emulator, lib/x86_64). cargo builds
@@ -59,6 +61,7 @@ profile=debug
 flags=()
 cargo_args=()
 debuggable=()
+style=false
 target=aarch64-linux-android
 while (($#)); do
 	case $1 in
@@ -73,6 +76,7 @@ while (($#)); do
 		shift
 		;;
 	--debuggable) debuggable=(--debug-mode) ;;
+	--style) style=true ;;
 	--target)
 		target=${2:-}
 		shift
@@ -86,8 +90,12 @@ while (($#)); do
 	esac
 	shift
 done
+if $style && [[ -n ${TERN_ANDROID_GOOGLE_SERVICES:-} ]]; then
+	echo "build.sh: --style cannot use Tern's push registration" >&2
+	exit 2
+fi
 strip=--strip-all
-[[ $profile == debug ]] && strip=--strip-debug
+if [[ $profile == debug ]] && ! $style; then strip=--strip-debug; fi
 if [[ -n ${TERN_ANDROID_KEYSTORE:-} ]]; then
 	: "${TERN_ANDROID_KEYSTORE_PASSWORD:?is unset: TERN_ANDROID_KEYSTORE needs its password}"
 	export TERN_ANDROID_KEYSTORE_PASSWORD
@@ -307,6 +315,9 @@ if [[ -n $push_strings ]]; then
 	push_blocks=(-e '/^ *<!-- @PUSH_BEGIN@ -->$/d' -e '/^ *<!-- @PUSH_END@ -->$/d')
 else
 	push_blocks=(-e '/^ *<!-- @PUSH_BEGIN@ -->$/,/^ *<!-- @PUSH_END@ -->$/d')
+fi
+if $style; then
+	push_blocks+=(-e 's/so\.stencil\.tern/dev.luke.style.tern/g' -e 's/android:label="Tern"/android:label="Style Tern"/')
 fi
 sed -e "s/@VERSION@/$version/g" -e "s/@VERSION_CODE@/$code/g" "${push_blocks[@]}" \
 	tools/android/AndroidManifest.xml >"$work/AndroidManifest.xml"

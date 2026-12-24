@@ -819,8 +819,9 @@ pub enum Output {
 	/// Hosts opt in with [`View::set_native_call`]; keyboard input never emits
 	/// it.
 	Call,
-	/// Read the visible markdown of an assistant reply after an explicit click.
-	#[cfg(desktop)]
+	/// Read an assistant reply after an explicit press: original Markdown from
+	/// the desktop footer, visible plain text from the phone hold menu.
+	#[cfg(any(desktop, target_os = "android"))]
 	ReadAloud(String),
 	/// Put `text` on the clipboard (the `copy` action).
 	Copy {

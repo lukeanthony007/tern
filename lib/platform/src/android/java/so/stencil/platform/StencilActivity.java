@@ -70,6 +70,11 @@ import java.util.HashSet;
  * images other apps share with Tern it copies into its cache for native code.
  */
 public final class StencilActivity extends NativeActivity {
+    /** Starts file-only offline speech on its background queue, never on the UI thread. */
+    public SpeechSynthesis synthesizeSpeech(String text) {
+        return new SpeechSynthesis(getApplicationContext(), text);
+    }
+
     private static final int COMMIT = 0;
     private static final int PREEDIT = 1;
     private static final int DELETE = 2;

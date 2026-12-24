@@ -77,9 +77,12 @@ mod push;
 pub mod secrets;
 #[cfg(feature = "share")]
 mod share;
+mod speech;
 #[cfg(feature = "spelling")]
 pub mod spelling;
 pub mod storage;
+
+pub use speech::speech_wav;
 
 use std::{
 	cell::{Cell, RefCell},

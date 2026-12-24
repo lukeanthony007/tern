@@ -646,7 +646,7 @@ pub enum Ask {
 	/// Put this on the clipboard.
 	Copy(String),
 	/// Read the selected reply locally, without touching the clipboard.
-	#[cfg(desktop)]
+	#[cfg(any(desktop, target_os = "android"))]
 	ReadAloud(u64, String),
 	/// Open this URL or path from pane `pane`, as a ⌘-click on the grid
 	/// would ([`super::open_url`]).
@@ -1450,7 +1450,7 @@ impl Views {
 					Output::Crashed if m.cover => asks.push(Ask::Crashed { pane }),
 					Output::Crashed => {},
 					Output::Reveal { id, span, at } => reveals.push((m.key, id, span, at)),
-					#[cfg(desktop)]
+					#[cfg(any(desktop, target_os = "android"))]
 					Output::ReadAloud(text) => asks.push(Ask::ReadAloud(pane, text)),
 					Output::Copy { text, node } => {
 						// It shows where it came from, as a copied selection does.
@@ -3246,7 +3246,7 @@ pub fn leave_doc(app: &mut Tern) -> bool {
 pub fn answer(app: &mut Tern, asks: Vec<Ask>) {
 	for ask in asks {
 		match ask {
-			#[cfg(desktop)]
+			#[cfg(any(desktop, target_os = "android"))]
 			Ask::ReadAloud(pane, text) => super::reading::start(app, pane, text),
 			Ask::Copy(text) => {
 				app.ui.copy(text);

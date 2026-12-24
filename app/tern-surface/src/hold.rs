@@ -12,9 +12,9 @@
 //!   Copy message, Edit & resend, Retry turn, Rewind to here…, Fork from here),
 //!   else those of its hover toolbar (Copy message, Rewind…), then Select
 //!   text…; its turn and time head the preview;
-//! - a reply: likewise (Copy reply, Retry turn, Rewind to here…, Fork from
-//!   here), Select text…, and the turn's usage line at its desktop size in the
-//!   foot;
+//! - a reply: likewise (Copy reply, Read message, Retry turn, Rewind to here…,
+//!   Fork from here), Select text…, and the turn's usage line at its desktop
+//!   size in the foot;
 //! - a tool card: Copy command, Copy output, Open file, Open full screen
 //!   ([`crate::page`]) and Expand or Collapse;
 //! - a code block: Copy code and Open full screen;
@@ -80,6 +80,9 @@ enum Choice {
 	Act { id: String, act: String },
 	/// Puts the text on the clipboard.
 	Copy(String),
+	/// Reads the reply's visible plain text.
+	#[cfg(any(desktop, target_os = "android"))]
+	ReadAloud,
 	/// Opens the file or address.
 	Open(String),
 	/// Shows the file in the host's file browser.
@@ -476,7 +479,7 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 	let mut usage = None;
 	let mut mds = Vec::new();
 	walk(doc, node, &mut |n| {
-		if view::is_thought(n) {
+		if view::is_thought(n) || Props(n.props()).flag("hidden") {
 			return false;
 		}
 		let p = Props(n.props());
@@ -517,7 +520,9 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 			return false;
 		}
 		if n.kind() == Kind::Md {
-			mds.push(n);
+			if user {
+				mds.push(n);
+			}
 			return false;
 		}
 		// Into the toolbars too: their icons are the rows (above).
@@ -529,12 +534,23 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 		head.push_str(" · ");
 		head.push_str(time.trim());
 	}
+	if !user {
+		mds.extend(view::read_prose(doc, node));
+	}
 	let mut blocks = Vec::new();
 	for md in mds {
 		let el = cx.st.nodes.get(md.id()).map(|m| m.el);
 		md_blocks(cx.ui, el, md, &mut blocks);
 	}
 	let lift = Lift { blocks, class: user.then_some("user") };
+	#[cfg(any(desktop, target_os = "android"))]
+	if !user && !lift.blocks.is_empty() {
+		let at = rows
+			.iter()
+			.position(|r| matches!(&r.choice, Choice::Act { act, .. } if act == "copy-answer"))
+			.map_or(0, |i| i + 1);
+		rows.insert(at, row(Icon::Volume, &tr!("hold.read_message"), None, Choice::ReadAloud));
+	}
 	(node.id().to_owned(), lift, Some(head), rows, usage)
 }
 
@@ -819,12 +835,10 @@ fn el(ui: &mut UiDocument, parent: NodeId, tag: Tag, class: &str) -> NodeId {
 
 /// Row `i` chosen.
 fn choose(st: &mut State, ui: &mut UiDocument, i: usize) {
-	let Some(choice) = st
-		.chrome
-		.hold
-		.as_ref()
-		.and_then(|h| h.choices.get(i).cloned())
-	else {
+	let Some(hold) = st.chrome.hold.as_mut() else {
+		return;
+	};
+	let Some(choice) = hold.choices.get(i).cloned() else {
 		return;
 	};
 	match choice {
@@ -847,6 +861,12 @@ fn choose(st: &mut State, ui: &mut UiDocument, i: usize) {
 		Choice::Copy(text) => {
 			st.out.push(Output::Copy { text, node: None });
 			st.out.push(Output::Haptic(Haptic::Light));
+		},
+		#[cfg(any(desktop, target_os = "android"))]
+		Choice::ReadAloud => {
+			st.out
+				.push(Output::ReadAloud(std::mem::take(&mut hold.text)));
+			st.out.push(Output::Haptic(Haptic::Selection));
 		},
 		Choice::Open(target) => st
 			.out
