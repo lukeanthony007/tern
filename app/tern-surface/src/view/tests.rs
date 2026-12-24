@@ -169,7 +169,7 @@ fn native_call_assert_look(pane: &Keyboard, call: bool) {
 					.find_map(|&svg| (stencil_icons::IconHandle { root: svg }).current(&pane.ui))
 			})
 	});
-	assert_eq!(icon == Some(tern_icons::Icon::Phone.any()), call);
+	assert_eq!(icon == Some(tern_icons::Icon::Waveform.any()), call);
 	assert_eq!(
 		pane
 			.ui
@@ -390,7 +390,7 @@ fn native_call_glyph_label_and_hint_track_eligibility() {
 	pane.sync();
 	native_call_assert_look(&pane, true);
 
-	// Ordinary typing is sent to OMP. The phone must disappear before
+	// Ordinary typing is sent to OMP. The waveform must disappear before
 	// the next program frame acknowledges those keystrokes.
 	pane.view.sent(&mut pane.ui, EditSent::Text("typed"));
 	pane.sync();
@@ -410,7 +410,7 @@ fn native_call_waits_for_composition_and_returns_when_cancelled() {
 }
 
 #[test]
-fn native_call_phone_glyph_restores_send_and_round_trips_device_modes() {
+fn native_call_waveform_restores_send_and_round_trips_device_modes() {
 	let mut pane = native_call_composer();
 	for phone in [true, false, true] {
 		let surfaces = pane.screen.surfaces();

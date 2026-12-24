@@ -95,7 +95,7 @@ pub(super) fn sync_call(cx: &mut Cx<'_>) -> bool {
 		Kind::Button => kinds::button::call_icon(cx.ui, el, send, ready),
 		Kind::Icon => {
 			let icon = if ready {
-				Some(Icon::Phone)
+				Some(Icon::Waveform)
 			} else {
 				Props(send.props()).str("name").and_then(crate::icons::named)
 			};

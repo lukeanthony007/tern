@@ -79,13 +79,13 @@ pub(crate) fn kbd(
 	ui.toggle_class(el, "sf-kbd-tap", phone && tap);
 	if call {
 		if phone && tap {
-			set_icon(ui, el, Some(Icon::Phone));
+			set_icon(ui, el, Some(Icon::Waveform));
 		} else {
 			// Keep the desktop keycap's exact face, hit area and hover rules.
 			set_icon(ui, el, None);
 			let cap = ui.create(Tag::Span);
 			ui.add_class(cap, "kbd");
-			append_icon(ui, cap, Icon::Phone);
+			append_icon(ui, cap, Icon::Waveform);
 			ui.append(el, cap);
 		}
 		ui.set_attr(el, "role", "button");

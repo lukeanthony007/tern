@@ -199,7 +199,7 @@ pub(crate) fn call_icon(ui: &mut Document, el: NodeId, node: &Node, call: bool) 
 	let p = Props(node.props());
 	let mut look = Look::from_props(p);
 	if call {
-		look.icon = Some(Icon::Phone);
+		look.icon = Some(Icon::Waveform);
 	}
 	let title = tooltip(&look, p.str("title"), disabled(p));
 	ui.patch_component::<Button>(el, props(&look, title));

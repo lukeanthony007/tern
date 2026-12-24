@@ -1310,6 +1310,9 @@
 			color 0s,
 			scale 0.3s var(--out);
 	}
+	[data-role='omp.composer.send'].sf-native-call:hover svg {
+		animation: sf-call-pulse 0.32s var(--ease);
+	}
 	[data-role='omp.composer.send']:active .kbd {
 		scale: 0.95;
 		transition:
@@ -2746,6 +2749,18 @@
 	to {
 		opacity: 1;
 		transform: scaleY(1);
+	}
+}
+
+@keyframes sf-call-pulse {
+	0%, 100% {
+		transform: scaleY(1);
+	}
+	35% {
+		transform: scaleY(0.74);
+	}
+	70% {
+		transform: scaleY(1.08);
 	}
 }
 
