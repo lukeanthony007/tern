@@ -71,6 +71,74 @@ fn card_buttons_send_deny_always_and_allow() {
 }
 
 #[test]
+fn a_tool_approval_stays_actionable_outside_closed_work_until_it_starts_running() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	main(&mut pane, &[
+		json!({"id": "previous", "k": "tool", "p": {
+			"name": "read", "title": "Read", "status": "done",
+		}}),
+		asking("strip", json!({})),
+	]);
+	let (buttons, _) = parts(&pane);
+	assert_eq!(buttons.len(), 2);
+	assert!(buttons.iter().all(|&button| pane.shown(button)), "approval remains visible");
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-work-line")
+			.expect("selector")
+			.is_empty(),
+		"the preceding work still stays closed"
+	);
+	events(&mut pane);
+	pane.click(buttons[1]);
+	pane.sync();
+	assert_eq!(events(&mut pane), [json!({
+		"ev": "action", "id": "t", "act": "allow", "sf": "s1",
+	})]);
+
+	pane.frame(json!([["set", "t", {"status": "running", "ask": null}]]));
+	pane.sync();
+	pane.pass(300.0);
+	let heads = pane.app.ui.query_all(".sf-work-head").expect("selector");
+	assert_eq!(heads.len(), 1, "the approved call joins the preceding work run");
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-tool-ask-btn")
+			.expect("selector")
+			.is_empty(),
+		"resolved approval controls are gone"
+	);
+	assert!(
+		pane
+			.app
+			.ui
+			.query_all(".sf-work-line")
+			.expect("selector")
+			.is_empty(),
+		"the newly running tool does not expose work rows"
+	);
+	assert!(
+		pane.el("t").is_none_or(|el| !pane.shown(el)),
+		"the approved tool now stays under the closed work head"
+	);
+	pane.click(heads[0]);
+	pane.sync();
+	pane.pass(300.0);
+	assert!(
+		pane.shown(
+			pane
+				.el("t")
+				.expect("opening work restores the running tool")
+		)
+	);
+}
+
+#[test]
 fn strip_without_a_scope_sends_bare_actions() {
 	let mut pane = Pane::new();
 	main(&mut pane, &[asking("strip", json!({}))]);

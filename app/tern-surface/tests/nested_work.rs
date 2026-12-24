@@ -177,26 +177,102 @@ fn similar_tools_never_batch_across_failures_live_steps_or_different_verbs() {
 		tool("d", "read", "done"),
 		tool("live", "read", "running"),
 	]);
+	assert!(labels(&pane).is_empty(), "a closed live run hides failures and recent steps too");
+	assert!(pane.el("live").is_none_or(|el| !pane.shown(el)), "live tools stay under the head");
 	pane.click(nodes(&pane, ".sf-work-head")[0]);
 	settle(&mut pane);
 	assert_eq!(labels(&pane), ["Ran 2 commands", "Inspect failed", "Read 2 files"]);
 	assert!(pane.shown(pane.el("live").expect("live step mounted")));
 	pane.click(nodes(&pane, ".sf-work-head")[0]);
 	settle(&mut pane);
-	assert!(
-		labels(&pane).contains(&"Inspect failed".to_owned()),
-		"failure stays visible in the live tail"
-	);
+	assert!(labels(&pane).is_empty(), "closing work hides the failure with the live tail");
+	assert!(pane.el("live").is_none_or(|el| !pane.shown(el)));
 	pane.frame(json!([
 		["set", "live", {"status": "done"}],
 		["add", "answer", "main", null, message("answer", "Finished with one failed command.")],
 	]));
 	settle(&mut pane);
-	assert_eq!(
-		labels(&pane),
-		["Inspect failed"],
-		"a failure never disappears behind completed work"
+	assert!(labels(&pane).is_empty(), "finishing a closed run reveals no failed step");
+	pane.click(nodes(&pane, ".sf-work-head")[0]);
+	settle(&mut pane);
+	assert!(
+		labels(&pane).contains(&"Inspect failed".to_owned()),
+		"opening completed work still exposes the failure"
 	);
+	pane.click(row(&pane, "Inspect failed"));
+	settle(&mut pane);
+	assert!(pane.shown(pane.el("failed.output").expect("failure details retained")));
+}
+
+#[test]
+fn a_closed_run_keeps_pending_running_and_failed_updates_under_one_keyboard_disclosure() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	pane.main(&[tool("job", "bash", "pending")]);
+	let head = nodes(&pane, ".sf-work-head")[0];
+	let label = pane.child(head, "sf-work-label");
+	for status in ["pending", "running", "error"] {
+		pane.frame(json!([
+			["set", "job", {"status": status}],
+			["set", "job.output", {"text": format!("Job is {status}")}],
+		]));
+		settle(&mut pane);
+		assert_eq!(nodes(&pane, ".sf-work-head"), [head], "updates keep one stable head");
+		assert!(labels(&pane).is_empty(), "{status} adds no row outside closed work");
+		assert!(pane.el("job.output").is_none(), "{status} hydrates no hidden output");
+	}
+	pane.frame(json!([["add", "answer", "main", null, message("answer", "The job failed.")]]));
+	settle(&mut pane);
+	assert!(labels(&pane).is_empty(), "the finished answer leaves the failed job closed");
+	pane.app.ui.focus(label);
+	pane.key(Key::Space);
+	settle(&mut pane);
+	assert_eq!(labels(&pane), ["Inspect job"]);
+	pane.click(row(&pane, "Inspect job"));
+	settle(&mut pane);
+	let output = pane
+		.el("job.output")
+		.expect("opening restores the latest output");
+	assert_eq!(pane.app.ui.text_content(output), "Job is error");
+	pane.app.ui.focus(label);
+	pane.key(Key::Enter);
+	settle(&mut pane);
+	assert!(labels(&pane).is_empty());
+	assert!(
+		pane.el("job.output").is_none_or(|el| !pane.shown(el)),
+		"closing also hides inspected failure details"
+	);
+	pane.app.ui.focus(label);
+	pane.key(Key::Enter);
+	settle(&mut pane);
+	assert!(pane.shown(pane.el("job.output").expect("the detail choice survives")));
+}
+
+#[test]
+fn disabling_fold_work_restores_a_live_tools_existing_details() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	pane.main(&[tool("job", "bash", "running")]);
+	assert!(pane.el("job.output").is_none());
+	pane.work = false;
+	settle(&mut pane);
+	assert!(nodes(&pane, ".sf-work-head").is_empty());
+	let job = pane.el("job").expect("unfolded live tool");
+	let head = pane.child(job, "sf-tool-head");
+	pane.click(head);
+	settle(&mut pane);
+	assert!(
+		pane.shown(
+			pane
+				.el("job.output")
+				.expect("ordinary tool details remain inspectable")
+		)
+	);
+	pane.work = true;
+	settle(&mut pane);
+	assert_eq!(nodes(&pane, ".sf-work-head").len(), 1);
+	assert!(labels(&pane).is_empty());
+	assert!(pane.el("job.output").is_none_or(|el| !pane.shown(el)));
 }
 
 #[test]

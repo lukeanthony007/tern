@@ -46,8 +46,7 @@
 //!
 //! A run reads the rails of one step as one ([`Seat`]): `sf-rail-join` marks
 //! a rail going on from the one shown above it (its first step takes a dot,
-//! not the brain), `sf-rail-on` one going on to the one below and
-//! `sf-rail-held` one whose every step the run's head holds.
+//! not the brain), `sf-rail-on` one going on to the one below.
 
 use std::borrow::Cow;
 
@@ -304,7 +303,6 @@ impl Rail {
 			self.els.push(Els { step, head, rep, n });
 		}
 		let newest = steps.len().saturating_sub(1);
-		let skip = seat.skip.min(steps.len());
 		// Made with the first step, so a seat moving later finds it.
 		let ic = (!steps.is_empty()).then(|| *self.ic.get_or_insert_with(|| brain(ui)));
 		let mut kids = Vec::new();
@@ -320,7 +318,7 @@ impl Rail {
 			}
 			ui.toggle_class(els.step, "sf-step-live", stream && i == newest);
 			kids.clear();
-			if i == skip && !seat.above {
+			if i == 0 && !seat.above {
 				kids.extend(ic);
 			}
 			kids.push(els.head);
@@ -337,10 +335,10 @@ impl Rail {
 			ui.toggle_class(els.step, "sf-step-title", step.title);
 			show_open(ui, els, step, open, moves);
 		}
-		let shown: Vec<NodeId> = self.els[skip..steps.len()].iter().map(|e| e.step).collect();
+		let shown: Vec<NodeId> = self.els[..steps.len()].iter().map(|e| e.step).collect();
 		view::place(ui, el, &shown);
 		ui.toggle_class(el, "sf-rail", true);
-		mark(ui, el, seat, shown.is_empty() && !steps.is_empty());
+		mark(ui, el, seat);
 		// Every chunk is on a step now: the steps gone hold none (nor the
 		// brain, once the first is gone).
 		if steps.is_empty()
@@ -355,13 +353,8 @@ impl Rail {
 		self.steps = steps;
 	}
 
-	/// Shows the steps from `seat.skip` on under `el`, the first of them
-	/// marked by the brain unless a rail above it in its run step shows
-	/// ([`Seat`]), and its newest step open while `current` unless one below
-	/// goes on or the user `picked` it. The work fold holds earlier steps out
-	/// of sight when a long thought reads inline
-	/// ([`crate::fold`]). `el` goes on `moves` with its height, to ease from
-	/// it ([`ease`]). A no-op until the rail is drawn.
+	/// Marks the first step with a brain unless another rail comes before
+	/// it. Only the last rail in the chain auto-opens its newest step.
 	pub(super) fn seat(
 		&self,
 		ui: &mut Document,
@@ -375,12 +368,7 @@ impl Rail {
 			return;
 		}
 		changing(ui, el, moves);
-		let shown: Vec<NodeId> = self.els[seat.skip.min(self.els.len())..]
-			.iter()
-			.map(|e| e.step)
-			.collect();
-		view::place(ui, el, &shown);
-		mark(ui, el, seat, shown.is_empty());
+		mark(ui, el, seat);
 		let newest = self.steps.len().saturating_sub(1);
 		if !self.held
 			&& !self.open
@@ -393,7 +381,8 @@ impl Rail {
 			if let Some(ic) = self.ic {
 				ui.lift(ic);
 			}
-		} else if let (Some(ic), Some(&first)) = (self.ic, shown.first()) {
+		} else if let Some(ic) = self.ic {
+			let first = self.els[0].step;
 			// Before the step's head, past its generated pseudo-elements.
 			let at = ui
 				.children(first)
@@ -423,7 +412,7 @@ impl Rail {
 		self.steps.clear();
 		self.held = false;
 		ui.toggle_class(el, "sf-rail", false);
-		mark(ui, el, Seat::default(), false);
+		mark(ui, el, Seat::default());
 	}
 
 	/// Whether the last draw kept every step open ([`hold`]).
@@ -474,12 +463,10 @@ fn show_open(
 	}
 }
 
-/// Marks rail `el` with where it is seated in its run step ([`Seat`]);
-/// `held`: the run's head holds every step.
-fn mark(ui: &mut Document, el: NodeId, seat: Seat, held: bool) {
+/// Marks rail `el` with where it is seated in its run step ([`Seat`]).
+fn mark(ui: &mut Document, el: NodeId, seat: Seat) {
 	ui.toggle_class(el, "sf-rail-join", seat.above);
 	ui.toggle_class(el, "sf-rail-on", seat.below);
-	ui.toggle_class(el, "sf-rail-held", held);
 }
 
 /// The first step's brain (`span.sf-step-ic`), hidden unless a work run
@@ -536,16 +523,6 @@ fn changing(ui: &Document, el: NodeId, moves: &mut Vec<(NodeId, f32)>) {
 		moves.retain(|&(m, _)| m != el);
 		moves.push((el, layout.height));
 	}
-}
-
-/// How many steps thought body `src` reads once finished: its chunks as the
-/// `md` kind cuts them ([`super::render`]), grouped by [`steps`].
-pub(super) fn count(src: &str) -> usize {
-	let chunks = stencil_markdown::chunk_iter(src).eager().map(|range| {
-		let chunk = &src[range];
-		(chunk, line(chunk), false)
-	});
-	steps(chunks).len()
 }
 
 /// Eases the steps on `st`'s rail moves, now laid out, from the height they

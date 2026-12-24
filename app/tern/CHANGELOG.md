@@ -48,6 +48,7 @@ versions (`src/changelog.rs`).
 
 ### Changed
 
+- With Fold work on, even running commands, failures and tool previews stay under one row. Click Working or Worked for to see the steps.
 - On Linux, a Style desktop can use Tern’s local sessions and phone pairing without adding this computer as a remote host.
 - File previews in Explorer and Changes now wait for a click unless you turn on Settings › Files & Editor › Preview files on hover.
 - With Settings › General › New tabs start in set to Current directory, a new tab in an emptied session opens in its last terminal's folder

@@ -271,15 +271,12 @@
 	:scope.sf-main {
 		--sf-work-gap: var(--cn-gap);
 	}
-	:scope.sf-main :is(.sf-work-more, .sf-work-line) {
+	:scope.sf-main .sf-work-line {
 		border-radius: 0;
 		font: inherit;
 		color: var(--t3);
 	}
-	:scope.sf-main .sf-work-more {
-		min-height: var(--sf-lh);
-	}
-	:scope.sf-main :is(.sf-work-more, .sf-work-line):hover {
+	:scope.sf-main .sf-work-line:hover {
 		color: var(--t1);
 	}
 	:scope .sf-work-line > .sf-work-row {
