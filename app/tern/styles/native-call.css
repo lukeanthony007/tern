@@ -1,0 +1,182 @@
+/* Two pages, measured from the same pane. The grid keeps its layout, scroll
+   position, input and selection while travelling above the stage. */
+.tv.call-grid {
+	transition: transform 500ms spring(500ms, 0);
+	transform: translateY(0%);
+	&.call-above {
+		transform: translateY(-100%);
+		pointer-events: none;
+	}
+}
+.tn-call {
+	position: absolute;
+	inset: 0;
+	z-index: 8;
+	pointer-events: none;
+	overflow: clip;
+	color: var(--t1);
+	font: 500 13px/18px var(--sans);
+	user-select: none;
+	.tn-call-stage {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		pointer-events: auto;
+		transform: translateY(0%);
+		transition: transform 500ms spring(500ms, 0);
+	}
+	&.reading .tn-call-stage {
+		transform: translateY(100%);
+		pointer-events: none;
+	}
+	.tn-call-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex: none;
+		padding: 8px 12px 8px 18px;
+		color: var(--t2);
+	}
+	.tn-call-content {
+		position: relative;
+		min-height: 0;
+		flex: 1;
+	}
+	.tn-call-person {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+	}
+	.tn-call-face {
+		width: 138px;
+		height: 138px;
+		max-height: 55%;
+		border-radius: 50%;
+		display: grid;
+		place-items: center;
+		background: var(--fill-2);
+		border: 1px solid var(--l1);
+		margin-bottom: 18px;
+		transform: scale(var(--call-scale, 1));
+		transition: transform 250ms spring(250ms, 0), background-color 0.15s var(--ease);
+		.ico { width: 56px; height: 56px; }
+		&.muted { color: var(--t3); }
+		&.speaking { background: var(--fill-4); }
+	}
+	.tn-call-name { font: 550 20px/26px var(--sans); }
+	.tn-call-phase, .tn-call-time { color: var(--t2); }
+	.tn-call-heard {
+		padding: 8px 20px;
+		text-align: center;
+		max-height: 22%;
+		overflow: auto;
+		scrollbar-width: thin;
+	}
+	.tn-call-canvas { position: absolute; inset: 0; }
+	.nc-board {
+		position: relative;
+		min-width: 0;
+		min-height: 0;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+	}
+	:is(.tn-call-head, .tn-call-controls, .tn-call-mini, .tn-call-options) button,
+	.tn-call-preview {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 6px;
+		background: transparent;
+		border: none;
+		border-radius: 10px;
+		padding: 0 10px;
+		height: 34px;
+		color: var(--t2);
+		font: inherit;
+		&:hover { background: var(--fill-2); color: var(--t1); }
+		&:active, &.on { background: var(--fill-4); color: var(--t1); }
+		&:focus-visible { outline: 2px solid var(--accent); }
+		&.muted { color: var(--bad-ink); background: var(--fill-3); }
+		&.tn-call-end {
+			background: var(--bad);
+			color: white;
+			width: 48px;
+			.ico { transform: rotate(135deg); }
+			&:hover { background: var(--bad-ink); }
+		}
+	}
+	.tn-call-preview {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		width: 28%;
+		height: 25%;
+		background: var(--bg-3);
+		overflow: clip;
+		padding: 0;
+		&.expanded { inset: 0; width: 100%; height: 100%; }
+	}
+	.tn-call-controls, .tn-call-mini {
+		flex: none;
+		align-self: center;
+		align-items: center;
+		gap: 4px;
+		padding: 5px;
+		border-radius: 24px;
+		background: var(--pop-fill);
+		backdrop-filter: var(--pop-filter);
+		box-shadow: var(--pop-shadow);
+		button { width: 38px; height: 38px; padding: 0; border-radius: 50%; }
+		.tn-call-end { width: 48px; border-radius: 20px; }
+		.ico { width: 18px; height: 18px; }
+	}
+	.tn-call-controls { display: flex; margin: 12px 0 22px; }
+	.tn-call-mini {
+		display: none;
+		position: absolute;
+		pointer-events: auto;
+		top: 10px;
+		right: 12px;
+		button { width: 30px; height: 30px; }
+		.tn-call-return { width: auto; padding: 0 10px; border-radius: 10px; }
+		.tn-call-end { width: 38px; }
+		.ico { width: 15px; height: 15px; }
+	}
+	&.reading .tn-call-mini { display: flex; }
+	.tn-call-options {
+		position: absolute;
+		bottom: 80px;
+		left: 50%;
+		transform: translateX(-50%);
+		width: 280px;
+		max-width: 95%;
+		max-height: 70%;
+		overflow: auto;
+		scrollbar-width: thin;
+		background: var(--pop-fill);
+		backdrop-filter: var(--pop-filter);
+		box-shadow: var(--pop-shadow);
+		border-radius: 14px;
+		padding: 6px;
+		> span { display: block; padding: 10px 10px 4px; color: var(--t3); font-size: 12px; }
+		> button { width: 100%; justify-content: space-between; color: var(--t1); }
+		> button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+		> input { width: 100%; padding: 8px; }
+	}
+	.tn-call-row { display: flex; align-items: center; justify-content: space-between; }
+	.tn-call-stage [hidden] { display: none; }
+}
+@container pane (width < 360px) {
+	.tn-call .tn-call-controls {
+		gap: 0;
+		button { width: 32px; height: 34px; }
+		.tn-call-to-chat { display: none; }
+	}
+}

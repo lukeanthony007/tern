@@ -187,6 +187,23 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 	let look = Look::from_props(p);
 	let title = tooltip(&look, p.str("title"), disabled(p));
 	sync(cx.ui, el, &look, title, m.state::<Btn>(), pass.first);
+	if cx.ui.has_class(el, "sf-native-call") {
+		cx.ui.remove_class(el, "sf-native-call");
+		cx.ui.remove_attr(el, "aria-description");
+	}
+}
+
+/// Changes only the retained button's icon; its label, keys and busy slot
+/// remain owned by the normal renderer.
+pub(crate) fn call_icon(ui: &mut Document, el: NodeId, node: &Node, call: bool) {
+	let p = Props(node.props());
+	let mut look = Look::from_props(p);
+	if call {
+		look.icon = Some(Icon::Phone);
+	}
+	let title = tooltip(&look, p.str("title"), disabled(p));
+	ui.patch_component::<Button>(el, props(&look, title));
+	ui.toggle_class(el, "sf-native-call", call);
 }
 
 /// Draws `look` into button element `el` (see the module docs for the DOM;

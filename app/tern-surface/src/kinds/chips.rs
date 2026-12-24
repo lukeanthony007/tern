@@ -13,7 +13,7 @@
 use stencil_icons::IconHandle;
 use stencil_kit::{Badge, Kbds, spoken_key};
 use stencil_term::{Kind, Node};
-use stencil_ui::{Document, NodeId, css::Property};
+use stencil_ui::{Document, NodeId, Tag, css::Property};
 use tern_icons::Icon;
 
 use crate::{
@@ -34,60 +34,13 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 			}
 			ui.patch_component::<Badge>(m.el, text);
 		},
-		Kind::Kbd => {
-			let keys: Vec<&str> = p
-				.arr("keys")
-				.iter()
-				.filter_map(serde_json::Value::as_str)
-				.collect();
-			// A phone has no keys to press: a keycap that is a button (omp's
-			// Send) shows what it does, one that only names a key hides.
-			let tap = p.obj("actions").and_then(|a| a.str("click")).is_some();
-			let phone = cx.env.phone;
-			ui.toggle_class(m.el, "sf-phone-hint", phone && !tap);
-			ui.toggle_class(m.el, "sf-kbd-tap", phone && tap);
-			if phone && tap {
-				let icon = if keys == ["enter"] {
-					Icon::Send
-				} else {
-					Icon::ChevR
-				};
-				set_icon(ui, m.el, Some(icon));
-			} else {
-				// The kit `Kbds` owner keeps the caps and patches them in
-				// place: only a changed chord rebuilds. An alternate glyph
-				// (the phone's substitute button, `set_icon`) may have
-				// replaced the caps since the chord was built, so re-adopt
-				// the owner when they are gone — the retained chord must not
-				// hide the rebuild.
-				let caps_gone =
-					!keys.is_empty() && !ui.children(m.el).iter().any(|&c| ui.has_class(c, "kbd"));
-				if pass.first || caps_gone {
-					set_icon(ui, m.el, None);
-					ui.attach_component::<Kbds>(m.el, Kbds::default());
-				}
-				ui.patch_component::<Kbds>(m.el, Kbds::default().named_keys(&keys));
-			}
-			if p.str("aria").is_none() {
-				let spoken = keys
-					.iter()
-					.map(|k| spoken_key(k))
-					.collect::<Vec<_>>()
-					.join(" ");
-				// The phone's button says what it does: its title's words
-				// before the shortcut (`Send  ⏎`).
-				let label = match p
-					.str("title")
-					.map(|t| t.split("  ").next().unwrap_or(t).trim())
-				{
-					Some(t) if phone && tap && !t.is_empty() => t.to_owned(),
-					_ => spoken,
-				};
-				ui.set_attr(m.el, "role", if phone && tap { "button" } else { "img" });
-				ui.set_attr(m.el, "aria-label", label);
-			}
-		},
+		Kind::Kbd => kbd(ui, node, m.el, cx.env.phone, pass.first, false),
 		Kind::Icon => {
+			if ui.has_class(m.el, "sf-native-call") {
+				ui.remove_class(m.el, "sf-native-call");
+				ui.remove_attr(m.el, "role");
+				ui.remove_attr(m.el, "aria-description");
+			}
 			let icon = p.str("name").and_then(icons::named);
 			files::mark_entry(ui, m.el, icon);
 			set_icon(ui, m.el, icon);
@@ -98,6 +51,72 @@ pub fn render(cx: &mut Cx<'_>, node: &Node, m: &mut Mounted, pass: Pass) {
 			}
 		},
 		_ => {},
+	}
+}
+
+/// Draws a chord, or the host's call glyph in the same Send slot.
+pub(crate) fn kbd(
+	ui: &mut Document,
+	node: &Node,
+	el: NodeId,
+	phone: bool,
+	first: bool,
+	call: bool,
+) {
+	let p = Props(node.props());
+	let keys: Vec<&str> = p
+		.arr("keys")
+		.iter()
+		.filter_map(serde_json::Value::as_str)
+		.collect();
+	let tap = p.obj("actions").and_then(|a| a.str("click")).is_some();
+	let was_call = ui.has_class(el, "sf-native-call");
+	ui.toggle_class(el, "sf-native-call", call);
+	if was_call && !call {
+		ui.remove_attr(el, "aria-description");
+	}
+	ui.toggle_class(el, "sf-phone-hint", phone && !tap);
+	ui.toggle_class(el, "sf-kbd-tap", phone && tap);
+	if call {
+		if phone && tap {
+			set_icon(ui, el, Some(Icon::Phone));
+		} else {
+			// Keep the desktop keycap's exact face, hit area and hover rules.
+			set_icon(ui, el, None);
+			let cap = ui.create(Tag::Span);
+			ui.add_class(cap, "kbd");
+			append_icon(ui, cap, Icon::Phone);
+			ui.append(el, cap);
+		}
+		ui.set_attr(el, "role", "button");
+		ui.set_attr(el, "aria-label", "Start Style call");
+		return;
+	}
+	if phone && tap {
+		set_icon(ui, el, Some(if keys == ["enter"] { Icon::Send } else { Icon::ChevR }));
+	} else {
+		// A substituted glyph invalidates the retained chord even when its
+		// keys did not change.
+		let caps_gone = !keys.is_empty() && !ui.children(el).iter().any(|&c| ui.has_class(c, "kbd"));
+		if first || was_call || caps_gone {
+			set_icon(ui, el, None);
+			ui.attach_component::<Kbds>(el, Kbds::default());
+		}
+		ui.patch_component::<Kbds>(el, Kbds::default().named_keys(&keys));
+	}
+	if let Some(aria) = p.str("aria") {
+		ui.set_attr(el, "aria-label", aria.to_owned());
+		if was_call {
+			ui.remove_attr(el, "role");
+		}
+	} else {
+		ui.set_attr(el, "role", if phone && tap { "button" } else { "img" });
+		let spoken = keys.iter().map(|k| spoken_key(k)).collect::<Vec<_>>().join(" ");
+		let label = match p.str("title").map(|t| t.split("  ").next().unwrap_or(t).trim()) {
+			Some(t) if phone && tap && !t.is_empty() => t.to_owned(),
+			_ => spoken,
+		};
+		ui.set_attr(el, "aria-label", label);
 	}
 }
 

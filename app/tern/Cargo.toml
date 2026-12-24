@@ -62,6 +62,7 @@ stencil-filetype.workspace = true
 stencil-git.workspace = true
 stencil-icons.workspace = true
 stencil-image.workspace = true
+stencil-diagram.workspace = true
 stencil-diagram-view.workspace = true
 stencil-highlight.workspace = true
 stencil-i18n = { workspace = true, features = ["serde"] }

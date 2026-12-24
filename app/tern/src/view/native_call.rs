@@ -1,13 +1,29 @@
-//! Style's opt-in, local Linux call launcher. Nothing is written to the PTY.
+//! Style's call is the page below a pane's real chat. Keep its grid, input,
+//! scroll anchor and agent alive; the worker owns media, never the interface.
 
-use super::Tern;
+pub(super) mod board;
+mod controls;
+#[cfg(all(target_os = "linux", hosts))]
+mod transport;
 
-/// Only Style's locally hosted Linux panes can offer the call action.
+use controls::Action;
+use serde_json::{Value, json};
+use stencil_canvas::view::CanvasView;
+use stencil_termview::GridHandle;
+use stencil_ui::{
+	Document, EventKind, ImageKey, Key, NodeId, PaintCx, Painted, ScrollPhase, gfx, ui,
+};
+use tern_icons::Icon;
+
+use super::{Tern, defer};
+
+pub(super) const SHEET: stencil_ui::Sheet = stencil_ui::sheet!("../../styles/native-call.css");
+
 pub(super) fn available(pane: u64) -> bool {
 	#[cfg(all(target_os = "linux", hosts))]
 	{
 		use crate::session::hosts;
-		hosts::on_this_machine(hosts::host_of(pane)) && linux::launcher().is_some()
+		hosts::on_this_machine(hosts::host_of(pane)) && transport::launcher().is_some()
 	}
 	#[cfg(not(all(target_os = "linux", hosts)))]
 	{
@@ -16,173 +32,413 @@ pub(super) fn available(pane: u64) -> bool {
 	}
 }
 
-/// Resolve the real foreground group and run the call without blocking the UI.
 pub(super) fn start(app: &mut Tern, pane: u64) {
-	#[cfg(all(target_os = "linux", hosts))]
-	{
-		linux::start(app, pane);
+	if let Some(call) = &app.call {
+		if call.pane == pane {
+			page(app, false);
+		} else {
+			failed(&mut app.ui, "End the other call before calling another agent.");
+		}
+		return;
 	}
-	#[cfg(not(all(target_os = "linux", hosts)))]
-	let _ = (app, pane);
+	#[cfg(all(target_os = "linux", hosts))]
+	if available(pane)
+		&& let Some(launcher) = transport::launcher()
+		&& let Err(error) = transport::start(app, pane, launcher)
+	{
+		end(app);
+		failed(&mut app.ui, &error);
+	}
 }
 
-#[cfg(all(target_os = "linux", hosts))]
-mod linux {
-	use std::{
-		path::PathBuf,
-		process::{Command, Stdio},
-		sync::LazyLock,
+fn failed(ui: &mut Document, error: &str) {
+	tracing::warn!(%error, "Style call unavailable");
+	stencil_kit::toast_level(ui, stencil_kit::ToastLevel::Error, "Style call", error);
+}
+
+enum Message {
+	Event(Value),
+	Frame(gfx::ImageData),
+	Ended(Result<(), String>),
+}
+
+pub(super) struct Call {
+	pane:       u64,
+	grid:       GridHandle,
+	nodes:      Nodes,
+	commands:   flume::Sender<Value>,
+	state:      Value,
+	started:    f64,
+	chat:       bool,
+	visible:    bool,
+	options:    bool,
+	presenting: bool,
+	drawing:    bool,
+	board:      Option<board::Board>,
+	image:      Option<ImageKey>,
+}
+
+#[derive(Default)]
+struct Nodes {
+	root:     NodeId,
+	head:     NodeId,
+	person:   NodeId,
+	face:     NodeId,
+	phase:    NodeId,
+	words:    NodeId,
+	board:    NodeId,
+	preview:  NodeId,
+	controls: NodeId,
+	options:  NodeId,
+	mini:     NodeId,
+	task:     NodeId,
+}
+
+/// A wheel notch towards the live edge only pages down when the chat was
+/// already following it before that gesture. Never intercept grid history,
+/// nested scrollers, trackpad momentum, canvas pan or pane zoom.
+pub(super) fn bind(ui: &mut Document, grid: GridHandle, pane: u64) {
+	if !available(pane) && !cfg!(test) {
+		return;
+	}
+	let node = grid.root();
+	ui.on_capture_event(node, EventKind::Wheel, move |ui, ev| {
+		if !ui.has_class(node, "call-chat")
+			|| ev.mods.primary
+			|| ev.mods.alt
+			|| ev.mods.shift
+			|| ev.momentum != ScrollPhase::None
+			|| ev.delta.y <= 0.0
+			|| ev.delta.y < ev.delta.x.abs()
+			|| !grid.get(ui).is_some_and(stencil_termview::Grid::follows)
+			|| ui
+				.closest(ev.target, ".tv-dock, .sf-picker, .sf-overlay, pre")
+				.is_some()
+		{
+			return;
+		}
+		ev.prevent();
+		ev.stop();
+		defer(ui, move |app| travel(app, pane, false));
+	});
+	ui.on_capture_event(node, EventKind::KeyDown, move |ui, ev| {
+		if ev.mods.primary || ev.mods.alt || ev.mods.secondary {
+			return;
+		}
+		let above = ui.has_class(node, "call-above");
+		let down = ev.key == Some(Key::PageDown)
+			&& ui.has_class(node, "call-chat")
+			&& grid.get(ui).is_some_and(stencil_termview::Grid::follows);
+		if down || (above && matches!(ev.key, Some(Key::PageUp | Key::Escape))) {
+			ev.prevent();
+			ev.stop();
+			defer(ui, move |app| travel(app, pane, above));
+		} else if above && matches!(ev.key, Some(Key::Char(_) | Key::Backspace)) {
+			defer(ui, move |app| travel(app, pane, true));
+		}
+	});
+}
+
+fn mount(
+	app: &mut Tern,
+	pane: u64,
+	commands: flume::Sender<Value>,
+	rx: flume::Receiver<Message>,
+) -> Result<(), String> {
+	let grid = app
+		.stage
+		.grid_handle(pane)
+		.ok_or("The chat is no longer open.")?;
+	let ui = &mut app.ui;
+	let body = ui.parent(grid.root()).ok_or("The chat has closed.")?;
+	let mut n = Nodes::default();
+	let root = ui!(retain ui, body =>
+		<div class="tn-call">
+			<div class="tn-call-stage" role="region" aria-label="Voice call">
+				<div class="tn-call-head">
+					<span ref={&mut n.head} class="tn-call-time" role="timer"/>
+					<button class="tn-call-chat" on:click={Action::Chat}><i:chev-up/>"Chat"</button>
+				</div>
+				<div class="tn-call-content">
+					<div ref={&mut n.person} class="tn-call-person">
+						<div ref={&mut n.face} class="tn-call-face"><i:app-omp/></div>
+						<span class="tn-call-name">"OMP"</span>
+						<span ref={&mut n.phase} role="status" class="tn-call-phase"/>
+					</div>
+					<div ref={&mut n.board} class="tn-call-canvas" hidden/>
+					<button ref={&mut n.preview} class="tn-call-preview" title="Expand video" hidden on:click={Action::Expand}/>
+				</div>
+				<div ref={&mut n.words} class="tn-call-heard"/>
+				<div ref={&mut n.controls} class="tn-call-controls"/>
+				<div ref={&mut n.options} class="tn-call-options" hidden/>
+			</div>
+			<div ref={&mut n.mini} class="tn-call-mini"/>
+		</div>
+	);
+	n.root = root;
+	ui.set_painted(n.preview, Preview::default());
+	ui.on_action::<Action>(root, move |ui, action| {
+		let action = action.clone();
+		defer(ui, move |app| {
+			if app.call.as_ref().is_some_and(|c| c.nodes.root == root) {
+				controls::act(app, action);
+			}
+		});
+		true
+	});
+	ui.on_event(root, EventKind::Wheel, move |ui, ev| {
+		if ev.mods.primary
+			|| ev.momentum != ScrollPhase::None
+			|| ev.delta.y >= 0.0
+			|| -ev.delta.y < ev.delta.x.abs()
+			|| ui
+				.closest(ev.target, ".tn-call-canvas, .tn-call-options")
+				.is_some()
+		{
+			return;
+		}
+		ev.stop();
+		ev.prevent();
+		defer(ui, move |app| travel(app, pane, true));
+	});
+	ui.on_event(root, EventKind::KeyDown, move |ui, ev| {
+		if matches!(ev.key, Some(Key::Escape | Key::PageUp)) {
+			ev.prevent();
+			ev.stop();
+			ui.emit(root, Action::Chat);
+		}
+	});
+	ui.receive(root, rx, move |ui, message| {
+		defer(ui, move |app| {
+			if app.call.as_ref().is_some_and(|c| c.nodes.root == root) {
+				receive(app, message);
+			}
+		})
+	});
+	let mut call = Call {
+		pane,
+		grid,
+		commands,
+		nodes: n,
+		started: ui.now,
+		state: json!({"phase":"connecting"}),
+		chat: false,
+		options: false,
+		visible: true,
+		drawing: false,
+		presenting: false,
+		board: None,
+		image: None,
 	};
+	call.paint(ui);
+	ui.add_class(grid.root(), "call-grid");
+	ui.add_class(grid.root(), "call-above");
+	app.call = Some(call);
+	clock(app);
+	Ok(())
+}
 
-	use super::{Tern, available};
-	use crate::session::hosts;
-
-	pub(super) struct Launcher {
-		bun:    PathBuf,
-		script: PathBuf,
-	}
-
-	impl Launcher {
-		fn configured(bun: Option<PathBuf>, script: Option<PathBuf>) -> Option<Self> {
-			let (bun, script) = (bun?, script?);
-			(bun.is_absolute()
-				&& script.is_absolute()
-				&& script.extension().is_some_and(|e| e == "ts"))
-			.then_some(Self { bun, script })
-		}
-
-		fn run(&self, pane: u64, group: u32) -> Result<(), String> {
-			let output = Command::new(&self.bun)
-				.arg(&self.script)
-				.arg(pane.to_string())
-				.arg(group.to_string())
-				.stdin(Stdio::null())
-				.stdout(Stdio::null())
-				.stderr(Stdio::piped())
-				.output()
-				.map_err(|error| error.to_string())?;
-			if output.status.success() {
-				return Ok(());
-			}
-			let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-			Err(if stderr.is_empty() {
-				format!("Style call exited with {}", output.status)
-			} else {
-				stderr
+fn clock(app: &mut Tern) {
+	let Some(c) = app.call.as_ref() else {
+		return;
+	};
+	let root = c.nodes.root;
+	let elapsed = (app.ui.now - c.started).max(0.0) as u64;
+	let time = super::record::clock(std::time::Duration::from_millis(elapsed));
+	app.ui
+		.set_text(c.nodes.head, &format!("Voice call   {time}"));
+	app.ui
+		.after_for(root, (1000 - elapsed % 1000) as f64, move |doc| {
+			defer(doc, move |app| {
+				if app.call.as_ref().is_some_and(|c| c.nodes.root == root) {
+					clock(app);
+				}
 			})
-		}
-	}
-
-	pub(super) fn launcher() -> Option<&'static Launcher> {
-		static LAUNCHER: LazyLock<Option<Launcher>> = LazyLock::new(|| {
-			Launcher::configured(
-				std::env::var_os("STYLE_NATIVE_BUN").map(PathBuf::from),
-				std::env::var_os("STYLE_NATIVE_CALL").map(PathBuf::from),
-			)
 		});
-		LAUNCHER.as_ref()
-	}
+}
 
-	pub(super) fn start(app: &mut Tern, pane: u64) {
-		if !available(pane) {
-			return;
+fn travel(app: &mut Tern, pane: u64, chat: bool) {
+	if app
+		.call
+		.as_ref()
+		.is_some_and(|c| c.pane == pane && c.chat != chat)
+	{
+		page(app, chat);
+	}
+}
+
+fn page(app: &mut Tern, chat: bool) {
+	let Some(c) = &mut app.call else {
+		return;
+	};
+	c.chat = chat;
+	c.options = false;
+	let ui = &mut app.ui;
+	ui.toggle_class(c.grid.root(), "call-above", !chat);
+	ui.toggle_class(c.grid.root(), "call-chat", chat);
+	ui.toggle_class(c.nodes.root, "reading", chat);
+	ui.set_attr(c.nodes.options, "hidden", true);
+	if !chat && c.drawing {
+		if let Some(board) = &c.board {
+			board.refresh(ui);
 		}
-		let Some(launcher) = launcher() else {
-			return;
-		};
-		let Some(client) = app.session.screen_client(hosts::LOCAL).cloned() else {
-			failed(&mut app.ui, "The local terminal daemon is not connected.");
-			return;
-		};
-		let pane = hosts::native(pane);
-		let (tx, rx) = flume::bounded(1);
-		let owner = app.ui.body();
-		let wake = app.ui.receive(owner, rx, |ui, result: Result<(), String>| {
+	} else if let Some(grid) = c.grid.get(ui) {
+		ui.focus(grid.input());
+	}
+}
+
+pub(super) fn sync(app: &mut Tern) {
+	let Some(c) = &mut app.call else {
+		return;
+	};
+	if !app.ui.contains(c.nodes.root) || app.stage.grid_handle(c.pane) != Some(c.grid) {
+		end(app);
+		return;
+	}
+	let visible = app
+		.stage
+		.pane_root(c.pane)
+		.is_some_and(|root| !app.ui.has_class(root, "off"));
+	if c.visible != visible {
+		c.visible = visible;
+		c.send(json!({"type":"visible", "visible":visible}));
+	}
+}
+
+fn end(app: &mut Tern) {
+	if app.call.as_ref().is_some_and(|c| c.board.is_some()) {
+		board::closing(app);
+	}
+	let Some(c) = app.call.take() else {
+		return;
+	};
+	let _ = c.commands.try_send(json!({"type":"end"}));
+	let ui = &mut app.ui;
+	if ui.contains(c.nodes.root) {
+		ui.discard(c.nodes.root);
+	}
+	if ui.contains(c.grid.root()) {
+		for class in ["call-above", "call-chat", "call-grid"] {
+			ui.remove_class(c.grid.root(), class);
+		}
+		if app.session.focus_id() == Some(c.pane)
+			&& let Some(g) = c.grid.get(ui)
+		{
+			ui.focus(g.input());
+		}
+	}
+}
+
+pub(super) fn canvas(app: &Tern) -> Option<&CanvasView> {
+	app.call.as_ref()?.board.as_ref().map(board::Board::view)
+}
+
+pub(super) fn board_changed(app: &mut Tern, context: Value) {
+	if let Some(c) = &app.call {
+		c.send(json!({"type":"board","context":context}));
+	}
+}
+
+fn board(app: &mut Tern, open: bool, scene: Option<&Value>) {
+	let Some(c) = app.call.as_ref() else {
+		return;
+	};
+	if c.board.is_none()
+		&& (open || scene.is_some_and(|v| v["items"].as_array().is_some_and(|a| !a.is_empty())))
+	{
+		let mounted = board::Board::mount(app, c.nodes.board);
+		app.call.as_mut().unwrap().board = Some(mounted);
+	}
+	let c = app.call.as_mut().unwrap();
+	c.drawing = open;
+	c.presenting = false;
+	c.paint(&mut app.ui);
+	if let Some(board) = &c.board {
+		if let Some(scene) = scene {
+			board.scene(&mut app.ui, scene);
+		}
+		if open {
+			board.refresh(&mut app.ui);
+		}
+	}
+}
+
+fn receive(app: &mut Tern, message: Message) {
+	let Some(c) = &mut app.call else {
+		return;
+	};
+	match message {
+		Message::Ended(result) => {
+			end(app);
 			if let Err(error) = result {
-				failed(ui, &error);
+				failed(&mut app.ui, &error);
 			}
-		});
-		let spawned =
-			stencil_thread::Builder::new("style-call", stencil_thread::Qos::User).spawn(move || {
-				let result = client
-					.process(pane)
-					.map_err(|error| error.to_string())
-					.and_then(|info| {
-						let group = info
-							.group
-							.filter(|&group| group > 0)
-							.filter(|_| info.foreground.is_some())
-							.ok_or_else(|| "The terminal has no foreground process group.".to_owned())?;
-						launcher.run(pane, group)
-					});
-				let _ = tx.send(result);
-				wake.wake();
-			});
-		if let Err(error) = spawned {
-			failed(&mut app.ui, &error.to_string());
-		}
-	}
-
-	fn failed(ui: &mut stencil_ui::Document, error: &str) {
-		tracing::warn!(%error, "could not start Style call");
-		stencil_kit::toast_level(
-			ui,
-			stencil_kit::ToastLevel::Error,
-			"Could not start Style call",
-			error,
-		);
-	}
-
-	#[cfg(test)]
-	mod tests {
-		use super::Launcher;
-
-		#[test]
-		fn native_call_requires_absolute_bun_and_typescript_launcher() {
-			for (bun, script) in [
-				(None, Some("/style/call.ts")),
-				(Some("/usr/bin/bun"), None),
-				(Some("bun"), Some("/style/call.ts")),
-				(Some("/usr/bin/bun"), Some("call.ts")),
-				(Some("/usr/bin/bun"), Some("/style/call.js")),
-				(Some(""), Some("")),
-			] {
-				assert!(Launcher::configured(bun.map(Into::into), script.map(Into::into)).is_none());
+		},
+		Message::Frame(frame) => {
+			if !c.state["video"].is_string() {
+				return;
 			}
-			assert!(
-				Launcher::configured(Some("/usr/bin/bun".into()), Some("/style/call.ts".into()))
-					.is_some()
-			);
-		}
-
-		#[test]
-		fn native_call_reports_nonzero_exit_but_accepts_success() {
-			let launcher = |program: &str| {
-				Launcher::configured(Some(program.into()), Some("/style/call.ts".into())).unwrap()
+			let (width, height) = (frame.width, frame.height);
+			let node = c.nodes.preview;
+			let key = match c.image.take() {
+				Some(old) => app.ui.replace_image_for(node, old, frame),
+				None => app.ui.add_image_for(node, frame),
 			};
-			assert_eq!(launcher("/usr/bin/true").run(42, 123), Ok(()));
-			let error = launcher("/usr/bin/false").run(42, 123).unwrap_err();
-			assert!(error.contains("exit status: 1"), "{error}");
-		}
+			c.image = Some(key);
+			app.ui.update_painted(node, |p: &mut Preview| {
+				p.0 = Some((key, width as f32 / height as f32))
+			});
+		},
+		Message::Event(mut event) => match event["type"].as_str() {
+			Some("state") => {
+				if c.state["video"] != event["video"] {
+					c.presenting = false;
+					if let Some(key) = c.image.take() {
+						app.ui.release_image_for(c.nodes.preview, key);
+						app.ui
+							.update_painted(c.nodes.preview, |p: &mut Preview| p.0 = None);
+					}
+				}
+				let level = event["level"]
+					.take()
+					.as_f64()
+					.unwrap_or_default()
+					.clamp(0.0, 1.0);
+				app.ui
+					.style(c.nodes.face)
+					.var("--call-scale", 1.0 + level as f32 * 0.14);
+				if event != c.state {
+					c.state = event;
+					c.paint(&mut app.ui);
+				}
+			},
+			Some("scene") => board(app, event["open"] == true, event.get("scene")),
+			Some("error") => {
+				end(app);
+				failed(&mut app.ui, event["message"].as_str().unwrap_or("Call unavailable"));
+			},
+			_ => {},
+		},
+	}
+}
 
-		#[test]
-		fn native_call_preserves_child_stderr() {
-			let launcher = Launcher::configured(
-				Some("/usr/bin/env".into()),
-				Some("/dev/null/style-call.ts".into()),
-			)
-			.unwrap();
-			let error = launcher.run(42, 123).unwrap_err();
-			assert!(error.contains("/dev/null/style-call.ts"), "{error}");
-			assert!(!error.starts_with("Style call exited"), "{error}");
-		}
-
-		#[test]
-		fn native_call_reports_spawn_failures() {
-			let launcher =
-				Launcher::configured(Some("/dev/null/bun".into()), Some("/style/call.ts".into()))
-					.unwrap();
-			assert!(launcher.run(42, 123).is_err());
-		}
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+#[derive(Default)]
+struct Preview(Option<(ImageKey, f32)>);
+impl Painted for Preview {
+	fn paint(&mut self, cx: &mut PaintCx<'_>) {
+		let Some((key, aspect)) = self.0 else {
+			return;
+		};
+		let Some(image) = cx.image(key) else {
+			return;
+		};
+		let r = cx.content.raw();
+		let w = r.w.min(r.h * aspect);
+		let h = w / aspect;
+		let rect = gfx::Rect::new(r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, w, h);
+		cx.scene
+			.image(rect, gfx::Radii::ZERO, image, 1.0, gfx::Sampling::Linear);
 	}
 }

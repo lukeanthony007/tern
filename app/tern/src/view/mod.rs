@@ -566,6 +566,8 @@ pub struct Tern {
 	pub lightbox:             lightbox::Lightbox,
 	/// A surface image being drawn on ([`annotate`]).
 	pub annotator:            annotate::Annotator,
+	/// The local call below its agent's chat, if any.
+	call:                     Option<native_call::Call>,
 	/// The media viewers in surfaces' `media` nodes.
 	pub surface_media:        surface_media::SurfaceMedia,
 	/// The file reads surface views asked for.
@@ -922,6 +924,7 @@ impl Tern {
 			quicklook: quicklook::QuickLook::default(),
 			lightbox: lightbox::Lightbox::default(),
 			annotator: annotate::Annotator::default(),
+			call: None,
 			surface_media: surface_media::SurfaceMedia::default(),
 			surface_reads: surface_read::SurfaceReads::default(),
 			surface_commits: surface_commit::SurfaceCommits::default(),

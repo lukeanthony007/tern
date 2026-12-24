@@ -124,6 +124,7 @@ impl Reaction for Stage {
 		super::sessions::SESSIONS,
 		super::hosts::HOSTS,
 		super::attention::ATTENTION,
+		super::native_call::SHEET,
 	];
 
 	fn react(app: &mut Tern, _: NodeId, _: &(), change: Change) {
@@ -1548,6 +1549,7 @@ fn mount_pane(app: &mut Tern, id: u64) {
 		let grid = GridHandle::mount(ui, inner, slot.clone());
 		grid.with_grid(ui, |g, doc| g.set_options(doc, profile::GRID));
 		super::wire_grid_actions(ui, grid, id);
+		super::native_call::bind(ui, grid, id);
 		super::termlinks::attach(ui, inner, id);
 		// The edge glow while an agent works on Carly's prompt
 		// ([`Pane::carly_working`]).
@@ -2950,6 +2952,7 @@ fn sync(app: &mut Tern, change: Change) {
 	super::glimpse::sync(app);
 	super::summon::show(app);
 	super::draft::sync(app);
+	super::native_call::sync(app);
 	// A chrome control the keyboard moved to keeps the keys until another tab
 	// or pane takes the focus: a shell reporting a job done must not take them.
 	if refocused || !super::tabbar::keyed_on_chrome(app) {
@@ -4532,6 +4535,11 @@ pub fn focus_grid(app: &mut Tern) {
 	// keys; one left in another block (a task-manager block's filter) or
 	// hidden with its surface gives them up.
 	let mine = app.stage.pane_root(id);
+	if super::native_call::canvas(app).is_some_and(|view| {
+		view.holds_focus(&app.ui) && app.ui.closest(view.root(), ".tn-pane") == mine
+	}) {
+		return;
+	}
 	let held_elsewhere = app.ui.focused().is_some_and(|f| {
 		let pane = app.ui.closest(f, ".tn-pane");
 		let field = app.ui.closest(f, "input,textarea").is_some() && !app.ui.has_class(f, "tv-input");

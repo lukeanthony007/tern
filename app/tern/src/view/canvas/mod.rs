@@ -61,12 +61,10 @@ use stencil_window::{
 use tern_icons::Icon;
 
 use super::{
-	ShellMode, Tern,
-	annotate::{self, Annotator},
+	ShellMode, Tern, annotate,
 	keymap::CanvasChord,
 	phone_sheet::{self, Detent, Dismiss, Row, Spec},
 	services::Capability,
-	stage::Stage,
 	touch::{self, Haptic},
 };
 use crate::{
@@ -120,6 +118,8 @@ pub struct Canvases {
 	pub(super) paste_at: Option<(u64, Option<DVec2>, bool)>,
 	/// The canvas block whose selection the phone's Style sheet shows.
 	styling:             Option<u64>,
+	/// The canvas whose phone More sheet is open.
+	more:                Option<u64>,
 }
 
 impl Default for Canvases {
@@ -134,6 +134,7 @@ impl Default for Canvases {
 			closing:  Vec::new(),
 			paste_at: None,
 			styling:  None,
+			more:     None,
 		}
 	}
 }
@@ -337,14 +338,14 @@ impl CanvasBlockView {
 	}
 }
 
-/// Canvas `key`'s view: canvas block `key`'s, or the image annotator's
-/// ([`annotate::KEY`]), whose canvas the blocks' clipboard, menu and export
-/// paths serve too.
-fn view_of<'a>(stage: &'a Stage, annotator: &'a Annotator, key: u64) -> Option<&'a CanvasView> {
+/// The canvas block, image annotator, or inline call board under `key`.
+fn view_of(app: &Tern, key: u64) -> Option<&CanvasView> {
 	if key == annotate::KEY {
-		annotator.view()
+		app.annotator.view()
+	} else if key == super::native_call::board::KEY {
+		super::native_call::canvas(app)
 	} else {
-		stage
+		app.stage
 			.registered::<crate::view::canvas::CanvasBlockView>(key)
 			.map(|v| &v.view)
 	}
@@ -352,7 +353,7 @@ fn view_of<'a>(stage: &'a Stage, annotator: &'a Annotator, key: u64) -> Option<&
 
 /// Cloned handle to canvas `key`'s view.
 pub(super) fn view_cloned(app: &Tern, key: u64) -> Option<CanvasView> {
-	view_of(&app.stage, &app.annotator, key).cloned()
+	view_of(app, key).cloned()
 }
 
 /// Runs `f` on canvas `key`'s editor if mounted.
@@ -392,8 +393,10 @@ pub(super) fn canvas_event(app: &mut Tern, key: u64, event: CanvasEvent) {
 		CanvasEvent::Export(what) => export_dialog(app, key, what),
 		CanvasEvent::Focus(_) => {},
 		CanvasEvent::Minimap(on) => {
-			app.session.set_canvas_minimap(key, on);
-			app.session.publish();
+			if key != super::native_call::board::KEY {
+				app.session.set_canvas_minimap(key, on);
+				app.session.publish();
+			}
 		},
 		CanvasEvent::Styling(on) => style_sheet(app, key, on),
 		CanvasEvent::Feel(feel) => touch::haptic(app, match feel {
@@ -438,25 +441,35 @@ fn style_sheet(app: &mut Tern, key: u64, on: bool) {
 			if app.canvases.styling == Some(key) {
 				app.canvases.styling = None;
 			}
-			let Tern { stage, ui, .. } = app;
-			if let Some(view) = stage.registered::<CanvasBlockView>(key) {
-				view.view.lift_tools(ui, None);
+			if let Some(view) = view_cloned(app, key) {
+				view.lift_tools(&mut app.ui, None);
 			}
-			ui.remove(layer);
+			app.ui.remove(layer);
 		});
 	phone_sheet::open(app, spec, move |app, parts| {
 		if let Some(v) = view_cloned(app, key) {
 			v.mount_style(&mut app.ui, parts.page);
 		}
+		let view = view_cloned(app, key);
 		let ui = &mut app.ui;
 		ui.append(ui.body(), layer);
 		ui!(patch ui, layer => <div style="display:contents"/>);
 		ui.attach_component_sheets(layer, "tn-canvas-tools", &[PHONE]);
-		if let Some(view) = app.stage.registered::<CanvasBlockView>(key) {
-			view.view.lift_tools(ui, Some(layer));
+		if let Some(view) = view {
+			view.lift_tools(ui, Some(layer));
 		}
 		app.canvases.styling = Some(key);
 	});
+}
+
+/// Clear transient clipboard and phone UI owned by a canvas outside a block.
+pub(super) fn close_host(app: &mut Tern, key: u64) {
+	if app.canvases.styling == Some(key) || app.canvases.more == Some(key) {
+		phone_sheet::close(app);
+	}
+	if app.canvases.paste_at.is_some_and(|(id, ..)| id == key) {
+		app.canvases.paste_at = None;
+	}
 }
 
 /// The looks the phone's "…" sheet offers: value, look, label.
@@ -487,8 +500,14 @@ fn more_sheet(app: &mut Tern, key: u64, facts: MoreFacts) {
 	let spec = Spec::new(tr!("blocks.canvas.canvas"))
 		.skins(&[PHONE])
 		.class("cb-more")
-		.at(Detent::Medium);
+		.at(Detent::Medium)
+		.on_close(move |app: &mut Tern| {
+			if app.canvases.more == Some(key) {
+				app.canvases.more = None;
+			}
+		});
 	phone_sheet::open(app, spec, move |app, parts| {
+		app.canvases.more = Some(key);
 		let ui = &mut app.ui;
 		if !facts.tools.is_empty() || facts.image {
 			let group = phone_sheet::group(ui, parts.page, &tr!("blocks.canvas.tools"));
@@ -681,6 +700,15 @@ pub fn focused(app: &Tern) -> Option<u64> {
 fn keys_in(app: &Tern) -> Option<u64> {
 	if annotate::is_open(app) {
 		return annotate::holds_keys(app).then_some(annotate::KEY);
+	}
+	if let Some(view) = super::native_call::canvas(app)
+		&& view.holds_focus(&app.ui)
+	{
+		return app
+			.ui
+			.focused()
+			.filter(|&f| app.ui.closest(f, "input,textarea").is_none())
+			.map(|_| super::native_call::board::KEY);
 	}
 	let id = focused(app)?;
 	let view = app
@@ -1056,13 +1084,10 @@ fn save_camera(app: &mut Tern, id: u64) {
 /// or redo, and copy and cut with a selection, so the keys they share
 /// reach what comes after them otherwise.
 pub fn applies(app: &Tern, chord: CanvasChord) -> bool {
-	let Some(view) = keys_in(app).and_then(|id| {
-		app.stage
-			.registered::<crate::view::canvas::CanvasBlockView>(id)
-	}) else {
+	let Some(view) = keys_in(app).and_then(|id| view_of(app, id)) else {
 		return false;
 	};
-	let editor = view.view.editor();
+	let editor = view.editor();
 	if editor.editing().is_some() {
 		return false;
 	}
@@ -1075,7 +1100,7 @@ pub fn applies(app: &Tern, chord: CanvasChord) -> bool {
 
 /// Runs `chord` in the focused canvas block (keys, the palette).
 pub fn run_chord(app: &mut Tern, chord: CanvasChord) {
-	let Some(id) = focused(app) else {
+	let Some(id) = keys_in(app).or_else(|| focused(app)) else {
 		return;
 	};
 	let _span = tracing::debug_span!("canvas_chord", id, chord = chord.id()).entered();
@@ -1097,6 +1122,9 @@ pub fn run_chord(app: &mut Tern, chord: CanvasChord) {
 
 /// The chords the palette lists while a canvas block has focus.
 pub fn palette_chords(app: &Tern) -> Vec<CanvasChord> {
+	if keys_in(app) == Some(super::native_call::board::KEY) {
+		return CanvasChord::all();
+	}
 	let ready = focused(app)
 		.and_then(|id| {
 			app.stage
@@ -1130,7 +1158,7 @@ pub fn editor(app: &Tern, id: u64) -> Result<Ref<'_, Editor>, String> {
 
 /// The selection (empty: nothing selected) of canvas `id`.
 fn selection(app: &Tern, id: u64) -> Vec<stencil_canvas::model::Id> {
-	view_of(&app.stage, &app.annotator, id).map_or_default(|v| v.editor().selection().to_vec())
+	view_of(app, id).map_or_default(|v| v.editor().selection().to_vec())
 }
 
 /// Page area `area` of block `id` in the window's theme, at `scale` px per
@@ -1172,10 +1200,10 @@ pub fn shot(
 /// or the whole canvas when `ids` is `None`.
 fn picture(app: &mut Tern, id: u64, ids: Option<&[stencil_canvas::model::Id]>) -> Option<Picture> {
 	let dark = app.theme == Theme::Dark;
-	let Tern { stage, annotator, ui, .. } = app;
-	let editor = view_of(stage, annotator, id)?.editor();
+	let view = view_cloned(app, id)?;
+	let editor = view.editor();
 	let options = export::Options::default();
-	export::picture(editor.doc(), ids, dark, &options, &mut ui.fonts, export::SCALE)
+	export::picture(editor.doc(), ids, dark, &options, &mut app.ui.fonts, export::SCALE)
 		.inspect_err(|error| tracing::debug!(%error, "canvas not drawn as a picture"))
 		.ok()
 }
@@ -1240,7 +1268,7 @@ pub fn copy(app: &mut Tern, id: u64) -> bool {
 /// Cuts canvas `id`'s selection's unlocked shapes (their picture rendered
 /// first); whether there were any.
 fn cut(app: &mut Tern, id: u64) -> bool {
-	let ids = view_of(&app.stage, &app.annotator, id).map_or_default(|v| {
+	let ids = view_of(app, id).map_or_default(|v| {
 		let editor = v.editor();
 		let doc = editor.doc();
 		editor
@@ -1539,10 +1567,10 @@ enum Exported {
 #[cfg(native)]
 fn exported(app: &mut Tern, id: u64, what: Export) -> Result<Exported, String> {
 	let dark = app.theme == Theme::Dark;
-	let Tern { stage, annotator, ui, .. } = app;
-	let editor = view_of(stage, annotator, id)
-		.ok_or_else(|| tr!("blocks.canvas.the_canvas_closed").into_owned())?
-		.editor();
+	let view =
+		view_cloned(app, id).ok_or_else(|| tr!("blocks.canvas.the_canvas_closed").into_owned())?;
+	let editor = view.editor();
+	let ui = &mut app.ui;
 	let selection = editor.selection().to_vec();
 	let ids = (!selection.is_empty()).then_some(selection.as_slice());
 	let options = export::Options::default();
@@ -1680,10 +1708,10 @@ pub fn pane_items(app: &Tern, id: u64) -> Vec<MenuItem> {
 fn copy_svg(app: &mut Tern, id: u64) {
 	let dark = app.theme == Theme::Dark;
 	let svg = {
-		let Tern { stage, annotator, ui, .. } = app;
-		let Some(view) = view_of(stage, annotator, id) else {
+		let Some(view) = view_cloned(app, id) else {
 			return;
 		};
+		let ui = &mut app.ui;
 		let editor = view.editor();
 		let selection = editor.selection().to_vec();
 		let ids = (!selection.is_empty()).then_some(selection.as_slice());

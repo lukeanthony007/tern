@@ -156,6 +156,56 @@ fn native_call_mouse(pane: &mut Keyboard) -> Vec<Output> {
 	native_call_press(pane, stencil_ui::EventKind::Click, stencil_ui::PointerButton::Primary, 1)
 }
 
+fn native_call_assert_look(pane: &Keyboard, call: bool) {
+	let send = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let icon = pane.ui.children(send).iter().find_map(|&child| {
+		(stencil_icons::IconHandle { root: child })
+			.current(&pane.ui)
+			.or_else(|| {
+				pane
+					.ui
+					.children(child)
+					.iter()
+					.find_map(|&svg| (stencil_icons::IconHandle { root: svg }).current(&pane.ui))
+			})
+	});
+	assert_eq!(icon == Some(tern_icons::Icon::Phone.any()), call);
+	assert_eq!(
+		pane
+			.ui
+			.attr(send, "title")
+			.and_then(|a| a.text())
+			.as_deref(),
+		Some(if call { "Start Style call" } else { "Send" })
+	);
+	if call {
+		assert_eq!(
+			pane
+				.ui
+				.attr(send, "aria-label")
+				.and_then(|a| a.text())
+				.as_deref(),
+			Some("Start Style call")
+		);
+		assert_eq!(pane.ui.attr(send, "role").and_then(|a| a.text()).as_deref(), Some("button"));
+	} else {
+		assert_ne!(
+			pane
+				.ui
+				.attr(send, "aria-label")
+				.and_then(|a| a.text())
+				.as_deref(),
+			Some("Start Style call")
+		);
+		assert!(pane.ui.attr(send, "aria-description").is_none());
+		if pane.ui.has_class(send, "sf-kbd-tap") {
+			assert_eq!(icon, Some(tern_icons::Icon::Send.any()));
+		} else {
+			assert!(!pane.ui.text_content(send).is_empty(), "the normal keycap remains");
+		}
+	}
+}
+
 fn native_call_assert_submit(output: &[Output]) {
 	assert!(!output.iter().any(|out| matches!(out, Output::Call)), "{output:?}");
 	assert!(
@@ -199,12 +249,17 @@ fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
 		let mut pane = native_call_composer();
 		pane.frame(json!([["set", "ed", {"text":text,"cursor":0}]]));
 		pane.view.take();
+		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
 	}
 	for elapsed in [0.0, 10_000.0] {
 		let mut pane = native_call_composer();
 		pane.view.sent(&mut pane.ui, EditSent::Text("pending"));
+		pane.sync();
+		native_call_assert_look(&pane, false);
 		pane.ui.now += elapsed;
+		pane.sync();
+		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
 
 		// Plain keys normally go straight to OMP. When it asks for typeahead,
@@ -216,7 +271,11 @@ fn native_call_preserves_drafts_whitespace_and_local_pending_edits() {
 			.edit(&mut pane.ui, EditOp::Insert("local draft"))
 			.expect("the editor keeps typeahead");
 		pane.view.take();
+		pane.sync();
+		native_call_assert_look(&pane, false);
 		pane.ui.now += elapsed;
+		pane.sync();
+		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
 	}
 }
@@ -229,6 +288,8 @@ fn native_call_preserves_attachments_busy_stop_and_other_editors() {
 		json!([["add","working","dock",null,{"id":"working","k":"icon","p":{"role":"omp.working.stop","name":"stop","actions":{"click":"stop"}}}]]),
 		json!([["set","send",{"busy":true}]]),
 		json!([["set","send",{"disabled":true}]]),
+		json!([["set","send",{"disabled":"Waiting for input"}]]),
+		json!([["set","send",{"hidden":true}]]),
 		json!([["set","col",{"role":"omp.editor.ask"}]]),
 		json!([["set","col",{"role":"omp.editor.bash"}]]),
 		json!([["set","col",{"role":"omp.editor.python"}]]),
@@ -237,7 +298,25 @@ fn native_call_preserves_attachments_busy_stop_and_other_editors() {
 		let mut pane = native_call_composer();
 		pane.frame(ops);
 		pane.view.take();
+		native_call_assert_look(&pane, false);
 		native_call_assert_submit(&native_call_mouse(&mut pane));
+	}
+}
+
+#[test]
+fn native_call_returns_after_transient_send_states_clear() {
+	for (blocked, cleared) in [
+		(json!({"busy":true}), json!({"busy":false})),
+		(json!({"disabled":true}), json!({"disabled":false})),
+		(json!({"disabled":"Waiting"}), json!({"disabled":""})),
+		(json!({"hidden":true}), json!({"hidden":false})),
+	] {
+		let mut pane = native_call_composer();
+		pane.frame(json!([["set", "send", blocked]]));
+		native_call_assert_look(&pane, false);
+		pane.frame(json!([["set", "send", cleared]]));
+		native_call_assert_look(&pane, true);
+		assert_eq!(native_call_mouse(&mut pane), [Output::Call]);
 	}
 }
 
@@ -257,11 +336,13 @@ fn native_call_never_replaces_offline_sleeping_or_other_program_actions() {
 	let mut pane = native_call_composer();
 	pane.view.set_offline(true, pane.ui.now);
 	native_call_assert_submit(&native_call_mouse(&mut pane));
+	native_call_assert_look(&pane, false);
 
 	let mut pane = native_call_composer();
 	assert!(pane.screen.hibernate_live_surfaces());
 	pane.sync();
 	pane.view.take();
+	native_call_assert_look(&pane, false);
 	native_call_assert_submit(&native_call_mouse(&mut pane));
 
 	let mut pane = native_call_composer();
@@ -270,43 +351,88 @@ fn native_call_never_replaces_offline_sleeping_or_other_program_actions() {
 	);
 	pane.sync();
 	pane.view.take();
+	native_call_assert_look(&pane, false);
 	native_call_assert_submit(&native_call_mouse(&mut pane));
 }
 
 #[test]
-fn native_call_tooltip_tracks_eligibility() {
+fn native_call_glyph_label_and_hint_track_eligibility() {
 	let mut pane = native_call_composer();
+	native_call_assert_look(&pane, true);
 	let send = pane.view.st.borrow().nodes.get("send").unwrap().el;
-	assert_eq!(
-		pane
-			.ui
-			.attr(send, "title")
-			.and_then(|a| a.text())
-			.as_deref(),
-		Some("Start Style call")
-	);
+	let cap = pane.ui.children(send)[0];
+	let glyph = pane.ui.children(cap)[0];
+	// An idle sync retains the glyph rather than rebuilding it every frame.
+	pane.sync();
+	assert_eq!(pane.ui.children(send), &[cap]);
+	assert_eq!(pane.ui.children(cap), &[glyph]);
 	pane.frame(json!([["set","ed",{"text":"draft","cursor":0}]]));
-	assert_eq!(
-		pane
-			.ui
-			.attr(send, "title")
-			.and_then(|a| a.text())
-			.as_deref(),
-		Some("Send")
-	);
-	assert!(pane.ui.attr(send, "aria-description").is_none());
+	native_call_assert_look(&pane, false);
+	assert!(!pane.ui.text_content(send).is_empty(), "the original Return keycap returns");
 	pane.frame(json!([["set","ed",{"text":"","cursor":0}]]));
+	native_call_assert_look(&pane, true);
+
+	// Redrawing the Send itself must not lose its call presentation.
+	pane.frame(json!([["set","send",{"aria":"Submit prompt","title":"Send"}]]));
+	native_call_assert_look(&pane, true);
 	pane.view.set_native_call(false);
 	pane.sync();
+	native_call_assert_look(&pane, false);
 	assert_eq!(
 		pane
 			.ui
-			.attr(send, "title")
+			.attr(send, "aria-label")
 			.and_then(|a| a.text())
 			.as_deref(),
-		Some("Send")
+		Some("Submit prompt")
 	);
-	assert!(pane.ui.attr(send, "aria-description").is_none());
+	pane.view.set_native_call(true);
+	pane.sync();
+	native_call_assert_look(&pane, true);
+
+	// Ordinary typing is sent to OMP. The phone must disappear before
+	// the next program frame acknowledges those keystrokes.
+	pane.view.sent(&mut pane.ui, EditSent::Text("typed"));
+	pane.sync();
+	native_call_assert_look(&pane, false);
+}
+
+#[test]
+fn native_call_waits_for_composition_and_returns_when_cancelled() {
+	let mut pane = native_call_composer();
+	let preedit = stencil_ui::input::Preedit { text: "に".into(), cursor: None };
+	pane.view.compose(&mut pane.ui, Some(&preedit));
+	pane.sync();
+	native_call_assert_look(&pane, false);
+	pane.view.compose(&mut pane.ui, None);
+	pane.sync();
+	native_call_assert_look(&pane, true);
+}
+
+#[test]
+fn native_call_phone_glyph_restores_send_and_round_trips_device_modes() {
+	let mut pane = native_call_composer();
+	for phone in [true, false, true] {
+		let surfaces = pane.screen.surfaces();
+		let surface = surfaces.active_inline().unwrap();
+		let mut environment = env(surfaces, pane.ui.now);
+		environment.phone = phone;
+		pane.view.sync(&mut pane.ui, surface, &environment);
+		native_call_assert_look(&pane, true);
+	}
+	pane.view.set_native_call(false);
+	let surfaces = pane.screen.surfaces();
+	let surface = surfaces.active_inline().unwrap();
+	let mut environment = env(surfaces, pane.ui.now);
+	environment.phone = true;
+	pane.view.sync(&mut pane.ui, surface, &environment);
+	native_call_assert_look(&pane, false);
+	let send = pane.view.st.borrow().nodes.get("send").unwrap().el;
+	let glyph = pane.ui.children(send)[0];
+	assert_eq!(
+		(stencil_icons::IconHandle { root: glyph }).current(&pane.ui),
+		Some(tern_icons::Icon::Send.any())
+	);
 }
 
 #[test]

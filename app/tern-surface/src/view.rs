@@ -1730,7 +1730,7 @@ pub struct State {
 pub struct Host {
 	/// The host can start a call for this locally hosted surface.
 	pub(crate) native_call: bool,
-	/// The last sync replaced the program's Send tooltip with a call label.
+	/// The last sync replaced the program's Send with its call presentation.
 	pub(crate) call_label:  bool,
 	/// [`Env::phone`] at the last sync: long presses open the hold menu.
 	pub(crate) phone:       bool,

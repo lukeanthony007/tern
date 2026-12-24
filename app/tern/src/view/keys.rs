@@ -578,7 +578,8 @@ impl Here {
 			// keys come first), and the font size keys zoom it.
 			cell_editor: notebook && super::notebook::editor_focused(app),
 			board: super::board::focused(app).is_some(),
-			canvas: super::canvas::focused(app).is_some(),
+			canvas: super::canvas::focused(app).is_some()
+				|| super::native_call::canvas(app).is_some_and(|view| view.holds_focus(&app.ui)),
 			disasm: super::disasm::focused(app).is_some(),
 			screen: super::screen::focused(app),
 			draft,
@@ -787,7 +788,12 @@ fn applies_at(app: &Tern, here: &Here, action: &Action) -> bool {
 		// filter; a screen block copies on its host.
 		// A surface `doc` being edited copies its own selection (`edit.copy`).
 		Action::Run(Command::Copy) => {
-			!browser && file.is_none() && draft.is_none() && !git && !super::surface::doc_editing(app)
+			!browser
+				&& file.is_none()
+				&& draft.is_none()
+				&& !git
+				&& !super::surface::doc_editing(app)
+				&& !super::native_call::canvas(app).is_some_and(|view| view.holds_focus(&app.ui))
 		},
 		Action::Run(Command::Find) => file.is_none() && draft.is_none() && !git && !screen && !disasm,
 		// A screen block pastes on its host; a focused text field takes the
@@ -1805,6 +1811,9 @@ fn restart_ended(app: &mut Tern) -> bool {
 /// Copies pane `id`'s selection; the grid flashes it and raises its
 /// "Copied" chip. False when nothing is selected.
 pub fn copy(app: &mut Tern, id: u64) -> bool {
+	if super::native_call::canvas(app).is_some_and(|view| view.holds_focus(&app.ui)) {
+		return super::canvas::copy(app, super::native_call::board::KEY);
+	}
 	if super::procs::copy(app, id)
 		|| super::screen::copy(app, id)
 		|| super::board::copy(app, id)

@@ -9842,6 +9842,7 @@ dependencies = [
  "stencil-data",
  "stencil-db",
  "stencil-devtools",
+ "stencil-diagram",
  "stencil-diagram-view",
  "stencil-diff",
  "stencil-disasm",

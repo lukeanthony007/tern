@@ -30,7 +30,7 @@ pub(super) fn call_ready(cx: &Cx<'_>, send: &Node) -> bool {
 		|| cx.env.surfaces.app().is_some_and(|app| app != "omp")
 		|| Props(send.props()).str("role") != Some("omp.composer.send")
 		|| Props(send.props()).flag("hidden")
-		|| Props(send.props()).flag("disabled")
+		|| kinds::button::disabled(Props(send.props())).is_some()
 		|| Props(send.props()).flag("busy")
 	{
 		return false;
@@ -69,32 +69,76 @@ pub(super) fn call_ready(cx: &Cx<'_>, send: &Node) -> bool {
 			.is_some_and(|m| kinds::editor::empty(cx.ui, m))
 }
 
-/// The existing Send tooltip names the call only while it is available.
-pub(super) fn sync_call(cx: &mut Cx<'_>) {
+/// The Send glyph, accessible name and hover hint follow the same decision
+/// as its click, including local typing before the next program frame.
+pub(super) fn sync_call(cx: &mut Cx<'_>) -> bool {
 	if !cx.st.host.native_call && !cx.st.host.call_label {
-		return;
+		return false;
 	}
 	let Some(send) = composer_node(cx.st, cx.doc()).and_then(|col| {
 		find(cx.doc(), col, |n| Props(n.props()).str("role") == Some("omp.composer.send"))
 	}) else {
-		return;
+		cx.st.host.call_label = false;
+		return false;
 	};
 	let Some(el) = cx.st.nodes.get(send.id()).map(|m| m.el) else {
-		return;
+		return false;
 	};
-	if call_ready(cx, send) {
+	let ready = call_ready(cx, send);
+	let drawn = cx.ui.has_class(el, "sf-native-call");
+	if ready == drawn {
+		cx.st.host.call_label = ready;
+		return false;
+	}
+	match send.kind() {
+		Kind::Kbd => kinds::chips::kbd(cx.ui, send, el, cx.env.phone, false, ready),
+		Kind::Button => kinds::button::call_icon(cx.ui, el, send, ready),
+		Kind::Icon => {
+			let icon = if ready {
+				Some(Icon::Phone)
+			} else {
+				Props(send.props()).str("name").and_then(crate::icons::named)
+			};
+			kinds::chips::set_icon(cx.ui, el, icon);
+			cx.ui.toggle_class(el, "sf-native-call", ready);
+			if ready {
+				cx.ui.remove_attr(el, "aria-hidden");
+				cx.ui.set_attr(el, "role", "button");
+			} else {
+				cx.ui.remove_attr(el, "role");
+				if Props(send.props()).str("aria").is_none() {
+					cx.ui.set_attr(el, "aria-hidden", "true");
+				}
+			}
+		},
+		_ => cx.ui.toggle_class(el, "sf-native-call", ready),
+	}
+	if ready {
 		cx.ui.set_attr(el, "title", "Start Style call");
+		cx.ui.set_attr(el, "aria-label", "Start Style call");
 		cx.ui.set_attr(el, "aria-description", "Start Style call");
-		cx.st.host.call_label = true;
-	} else if cx.st.host.call_label {
-		if let Some(title) = Props(send.props()).str("title") {
-			cx.ui.set_attr(el, "title", title.to_owned());
+	} else {
+		let title = if send.kind() == Kind::Button {
+			kinds::button::node_tooltip(send)
+		} else {
+			Props(send.props()).str("title").map(str::to_owned)
+		};
+		if let Some(title) = title {
+			cx.ui.set_attr(el, "title", title);
 		} else {
 			cx.ui.remove_attr(el, "title");
 		}
+		if send.kind() != Kind::Kbd {
+			if let Some(aria) = Props(send.props()).str("aria") {
+				cx.ui.set_attr(el, "aria-label", aria.to_owned());
+			} else {
+				cx.ui.remove_attr(el, "aria-label");
+			}
+		}
 		cx.ui.remove_attr(el, "aria-description");
-		cx.st.host.call_label = false;
 	}
+	cx.st.host.call_label = ready;
+	true
 }
 
 /// A level above the subagent omp shows ([`ancestors`]).

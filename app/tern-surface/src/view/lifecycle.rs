@@ -256,7 +256,8 @@ impl View {
 			(px(env.font), px(env.ui_font), px(env.cell.w), px(env.cell.h), px(env.advance))
 		};
 		if !returned && st.idle(surface, env, look) {
-			return false;
+			let mut cx = Cx { ui, st, rc: &rc, env, surface };
+			return composer::sync_call(&mut cx);
 		}
 		sync_replayable_composers(st, surface.doc());
 		let mut changed = std::mem::take(&mut st.dirty);
@@ -559,7 +560,7 @@ impl View {
 		decos |= sync_brand(&mut cx);
 		decos |= sync_attach(&mut cx);
 		changed |= sync_expand(&mut cx);
-		composer::sync_call(&mut cx);
+		changed |= composer::sync_call(&mut cx);
 		changed |= sync_slot(&mut cx);
 		decos |= sync_place(&mut cx);
 		changed |= sync_tags(&mut cx);
