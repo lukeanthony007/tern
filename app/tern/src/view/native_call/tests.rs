@@ -13,6 +13,128 @@ fn run(session: &mut Session<Tern>, line: &str) {
 		.unwrap_or_else(|error| panic!("{line}: {error}"));
 }
 
+#[cfg(native)]
+fn whiteboard(app: &mut Tern, pane: u64, body: &str) {
+	use tern_carly::{Call, Origin};
+
+	use crate::view::carly::{lua, tools::Outcome};
+
+	let code = format!("local p = '{pane}'\n{body}");
+	let call = Call {
+		id:     "call-board".into(),
+		name:   "lua".into(),
+		origin: Origin::User,
+		args:   json!({"code":code}),
+	};
+	let answer = match lua::run(app, &call) {
+		Outcome::Now(answer) => answer,
+		Outcome::Wait(_) => panic!("in-call whiteboard reads and edits are synchronous"),
+	};
+	assert!(!answer.error, "{}", answer.text);
+}
+
+#[cfg(native)]
+fn edit_in_call(session: &mut Session<Tern>, pane: u64) {
+	whiteboard(
+		session.app(),
+		pane,
+		r"
+		local board = cx.whiteboard:read(p)
+		assert(board.total == 0 and board.view.w > 0, 'empty board has the current page area')
+		assert(not pcall(function() cx.whiteboard:read(nil) end), 'no implicit call target')
+		assert(not pcall(function()
+			cx.whiteboard:edit(p, {
+				{op='add',type='rect',x=0,y=0,w=100,h=60},
+				{op='move',ids={'missing'},dx=20}
+			})
+		end))
+		assert(cx.whiteboard:read(p).total == 0, 'failed batch rolled back')
+	",
+	);
+	assert!(!session.app().call.as_ref().unwrap().drawing);
+	whiteboard(
+		session.app(),
+		pane,
+		r"
+		local made = cx.whiteboard:edit(p, {
+			{op='add',type='rect',text='Input',x=60,y=80,w=140,h=60,ref='a'},
+			{op='add',type='ellipse',text='Output',x=320,y=80,w=140,h=60,ref='b'},
+			{op='add',type='arrow',from_shape='a',to_shape='b'},
+			{op='show',ids={'a','b'}}
+		})
+		local board = cx.whiteboard:read(p)
+		assert(board.total == 3 and board.undo == 1)
+		local arrow = board.shapes[3]
+		assert(arrow.from_shape == made.refs.a and arrow.to_shape == made.refs.b)
+	",
+	);
+	assert!(session.app().call.as_ref().unwrap().drawing);
+	run(session, "wait 700");
+	run(session, "shot objects");
+	run(session, r#"click ".tn-call-controls [title='Hide canvas']""#);
+	whiteboard(
+		session.app(),
+		pane,
+		r"
+		local id = cx.whiteboard:read(p).shapes[1].id
+		cx.whiteboard:edit(p, {{op='move',ids={id},dy=30},{op='text',ids={id},text='Voice'}})
+		local item = cx.whiteboard:read(p,{ids={id}}).shapes[1]
+		assert(item.id == id and item.y == 110 and item.text == 'Voice')
+	",
+	);
+	assert!(!session.app().call.as_ref().unwrap().drawing, "hand-hidden board stays put");
+}
+
+fn illustrate(session: &mut Session<Tern>) {
+	use stencil_canvas::model::Kind;
+	let mut previous = None;
+	for (name, detail) in [
+		("preview", ""),
+		("complete", "<path d='M35 60 L55 80 L90 35' fill='none' stroke='white' stroke-width='9'/>"),
+	] {
+		let svg = format!(
+			"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' \
+			 height='120'><circle cx='60' cy='60' r='56' fill='teal'/>{detail}</svg>"
+		);
+		super::receive(
+			session.app(),
+			Message::Event(json!({
+				"type":"scene","open":true,"scene":{"revision":u8::from(previous.is_some()),"items":[
+					{"id":"picture","kind":"svg","source":svg,"x":0,"y":0,"w":180,"h":180}
+				]}
+			})),
+		);
+		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+		loop {
+			// Unlike a virtual wait, a paint services the SVG's GPU picture
+			// request.
+			session.control("shot rasterize").0.unwrap();
+			run(session, "wait 32");
+			let editor = super::canvas(session.app()).unwrap().editor();
+			let mut images = editor
+				.doc()
+				.records()
+				.shapes()
+				.filter_map(|shape| match &shape.kind {
+					Kind::Image(image) => Some((shape.id, image.asset)),
+					_ => None,
+				});
+			let Some((id, asset)) = images.next().filter(|&current| Some(current) != previous) else {
+				assert!(std::time::Instant::now() < deadline, "no new {name} image");
+				continue;
+			};
+			assert!(images.next().is_none(), "frames must replace the same image");
+			if let Some((last, _)) = previous {
+				assert_eq!(id, last);
+			}
+			previous = Some((id, asset));
+			break;
+		}
+		run(session, "wait 450");
+		run(session, &format!("shot {name}"));
+	}
+}
+
 /// Exercise the real grid and canvas without asking for a microphone or
 /// attaching to the developer's daemon. The only test boundary is media I/O.
 #[test]
@@ -138,5 +260,22 @@ fn native_call_scrolls_to_the_same_chat_and_keeps_the_canvas() {
 		assert!(session.app().call.is_none());
 		assert!(session.app().ui.query_all(".tn-call").unwrap().is_empty());
 		assert_eq!(session.app().stage.grid_handle(pane), Some(original));
+
+		let (commands, _rx) = flume::bounded(12);
+		let (_events, events) = flume::bounded(2);
+		super::mount(session.app(), pane, commands, events).unwrap();
+		run(&mut session, "wait 600");
+		#[cfg(native)]
+		edit_in_call(&mut session, pane);
+		super::end(session.app());
+		#[cfg(native)]
+		whiteboard(session.app(), pane, "assert(not pcall(function() cx.whiteboard:read(p) end))");
+
+		let (commands, _rx) = flume::bounded(12);
+		let (_events, events) = flume::bounded(2);
+		super::mount(session.app(), pane, commands, events).unwrap();
+		run(&mut session, "wait 600");
+		illustrate(&mut session);
+		super::end(session.app());
 	}
 }

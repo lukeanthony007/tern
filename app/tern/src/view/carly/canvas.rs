@@ -44,7 +44,7 @@ const NAMED: usize = 6;
 pub fn builtins() -> [Builtin; 4] {
 	let block = json!({
 		"type": ["string", "integer"],
-		"description": "A canvas block's id or title. Default: the focused canvas block, else the only one open."
+		"description": "A canvas block's id or title, or the explicit pane id of a Style call for its shared whiteboard. Default: the focused canvas block, else the only one open."
 	});
 	let ids = json!({ "type": "array", "items": { "type": "string" }, "description": "Shape ids." });
 	let area = json!({
@@ -250,7 +250,7 @@ fn reply(result: Result<Value, String>) -> Outcome {
 
 /// The canvas block `args.block` names (an id or title), else the focused
 /// one, else the only one open.
-fn target(app: &Tern, args: &Value) -> Result<u64, String> {
+fn target(app: &mut Tern, args: &Value) -> Result<u64, String> {
 	let spec = match args.get("block") {
 		Some(Value::Number(n)) => n.to_string(),
 		Some(Value::String(s)) => s.trim().to_owned(),

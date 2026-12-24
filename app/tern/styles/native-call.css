@@ -78,7 +78,11 @@
 		overflow: auto;
 		scrollbar-width: thin;
 	}
-	.tn-call-canvas { position: absolute; inset: 0; }
+	.tn-call-canvas {
+		position: absolute;
+		inset: 0;
+		--canvas-page: transparent;
+	}
 	.nc-board {
 		position: relative;
 		min-width: 0;

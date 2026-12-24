@@ -342,7 +342,7 @@ impl CanvasBlockView {
 fn view_of(app: &Tern, key: u64) -> Option<&CanvasView> {
 	if key == annotate::KEY {
 		app.annotator.view()
-	} else if key == super::native_call::board::KEY {
+	} else if key == super::native_call::board::KEY || super::native_call::owns(app, key) {
 		super::native_call::canvas(app)
 	} else {
 		app.stage
@@ -1141,6 +1141,11 @@ pub fn palette_chords(app: &Tern) -> Vec<CanvasChord> {
 /// Canvas block `id`'s editor once its canvas shows; why not otherwise
 /// (no canvas block, still opening, failed).
 pub fn editor(app: &Tern, id: u64) -> Result<Ref<'_, Editor>, String> {
+	if super::native_call::owns(app, id)
+		&& let Some(view) = super::native_call::canvas(app)
+	{
+		return Ok(view.editor());
+	}
 	let view = app
 		.stage
 		.registered::<crate::view::canvas::CanvasBlockView>(id)
@@ -1176,14 +1181,11 @@ pub fn shot(
 ) -> Result<(), String> {
 	let dark = app.theme == Theme::Dark;
 	let picture = {
-		let Tern { stage, ui, .. } = app;
-		let editor = stage
-			.registered::<crate::view::canvas::CanvasBlockView>(id)
-			.ok_or_else(|| tr!("blocks.canvas.block_id_is_no_canvas_block", id = id))?
-			.view
-			.editor();
+		let view = view_cloned(app, id)
+			.ok_or_else(|| tr!("blocks.canvas.block_id_is_no_canvas_block", id = id))?;
+		let editor = view.editor();
 		let options = export::Options { frame: Some(area), ..export::Options::default() };
-		export::picture(editor.doc(), None, dark, &options, &mut ui.fonts, scale)
+		export::picture(editor.doc(), None, dark, &options, &mut app.ui.fonts, scale)
 			.map_err(|e| e.to_string())?
 	};
 	let size = picture.size;

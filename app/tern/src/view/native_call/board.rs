@@ -1,21 +1,26 @@
 //! The call's shared board is a canvas editor, not a second drawing engine.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+	cell::RefCell,
+	collections::{BTreeMap, BTreeSet},
+	rc::Rc,
+	sync::Arc,
+};
 
 use serde_json::{Value, json};
 use stencil_canvas::{
 	editor::{Command, Editor, Picture, SvgPicture},
 	model::{
-		Align, Arrow, Asset, Bind, Change, Color, Curve, Form, Geo, Head, Heads, Id, Image, Kind,
-		Label, Look, Meta, Op, Paper, Shape, Snapshot, Stroke, Swatch, Terminal, Text, TextStyle,
-		VAlign, ZIndex,
+		Align, Arrow, Asset, AssetId, Bind, Change, Color, Curve, Form, Geo, Head, Heads, Id, Image,
+		Kind, Label, Look, Meta, Op, Paper, Shape, Snapshot, Stroke, Swatch, Terminal, Text,
+		TextStyle, VAlign, ZIndex,
 	},
 	view::{CanvasEvent, CanvasView, Options, SHEET},
 };
 use stencil_kit::Theme;
 use stencil_math::DVec2;
 use stencil_media::SvgFonts;
-use stencil_ui::{Document, NodeId, Sheet, Tag, sheet};
+use stencil_ui::{Document, EventKind, NodeId, Sheet, Tag, sheet};
 
 use crate::view::{ShellMode, Tern, canvas, defer};
 
@@ -26,6 +31,14 @@ const PHONE: Sheet = sheet!("../../../styles/canvas-phone.css");
 
 /// Release only transient UI belonging to this canvas before its call ends.
 pub(super) fn closing(app: &mut Tern) {
+	if let Some(board) = app.call.as_ref().and_then(|call| call.board.as_ref()) {
+		let mut state = board.state.borrow_mut();
+		state.closed = true;
+		state.held = None;
+		for item in state.items.values_mut() {
+			item.pending = None;
+		}
+	}
 	canvas::close_host(app, KEY);
 	if super::canvas(app).is_some_and(|view| view.holds_focus(&app.ui)) {
 		app.ui.focus(app.stage.root());
@@ -47,14 +60,176 @@ struct State {
 	selection: Value,
 	focus:     Value,
 	fitted:    bool,
+	closed:    bool,
+	image_seq: u64,
+	active:    Option<Arc<ImageRequest>>,
+	/// Canvas gestures retain original shapes, including their asset ids.
+	/// Hold delivery and collection until all contacts have settled.
+	pointers:  BTreeSet<u32>,
+	held:      Option<(Arc<ImageRequest>, PreparedImage)>,
+	/// Only assets introduced by this board, never the person's uploads.
+	assets:    BTreeSet<AssetId>,
 }
 
 struct Item {
 	source:  Value,
 	/// Last agent-written shapes, not the person's edited versions.
 	parts:   BTreeMap<String, Shape>,
-	image:   Option<(String, Asset)>,
-	pending: Option<String>,
+	image:   Option<(ImageSource, Asset)>,
+	/// The newest source replaces queued work, not the image on screen.
+	pending: Option<Arc<ImageRequest>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ImageSource {
+	kind:   String,
+	source: Arc<str>,
+}
+
+impl ImageSource {
+	fn matches(&self, source: &Value) -> bool {
+		self.kind == text(source, "kind") && self.source.as_ref() == text(source, "source")
+	}
+}
+
+struct ImageRequest {
+	serial: u64,
+	id:     String,
+	root:   Id,
+	input:  ImageSource,
+}
+
+impl Item {
+	fn queue_image(&mut self, id: &str, serial: &mut u64) {
+		if !matches!(text(&self.source, "kind"), "svg" | "mermaid" | "image")
+			|| matches!(text(&self.source, "source"), "" | "camera")
+			|| self
+				.image
+				.as_ref()
+				.is_some_and(|(input, _)| input.matches(&self.source))
+		{
+			self.pending = None;
+			return;
+		}
+		if self
+			.pending
+			.as_ref()
+			.is_some_and(|request| request.input.matches(&self.source))
+		{
+			return;
+		}
+		*serial += 1;
+		self.pending = Some(Arc::new(ImageRequest {
+			serial: *serial,
+			id:     id.to_owned(),
+			root:   self.parts["root"].id,
+			input:  ImageSource {
+				kind:   text(&self.source, "kind").to_owned(),
+				source: Arc::from(text(&self.source, "source")),
+			},
+		}));
+	}
+
+	fn image_alive(&self, doc: &stencil_canvas::doc::Doc) -> bool {
+		doc.shape(self.parts["root"].id).is_some()
+			&& self
+				.parts
+				.get("image")
+				.is_none_or(|image| doc.shape(image.id).is_some())
+	}
+}
+
+impl State {
+	fn accepts_image(&self, request: &ImageRequest) -> bool {
+		!self.closed
+			&& self
+				.active
+				.as_ref()
+				.is_some_and(|active| active.serial == request.serial)
+			&& self.items.get(&request.id).is_some_and(|item| {
+				item.parts["root"].id == request.root
+					&& item.pending.as_ref().is_some_and(|pending| {
+						pending.serial >= request.serial && pending.input.kind == request.input.kind
+					})
+			})
+	}
+
+	fn take_image(&mut self, doc: &stencil_canvas::doc::Doc) -> Option<Arc<ImageRequest>> {
+		if self.closed || self.active.is_some() || !self.pointers.is_empty() {
+			return None;
+		}
+		for item in self.items.values_mut() {
+			if !item.image_alive(doc) {
+				item.pending = None;
+			}
+		}
+		let request = self
+			.items
+			.values()
+			.filter_map(|item| item.pending.as_ref())
+			.min_by_key(|request| request.serial)
+			.cloned()?;
+		self.active = Some(Arc::clone(&request));
+		Some(request)
+	}
+
+	fn pointer(&mut self, kind: EventKind, id: u32) {
+		match kind {
+			EventKind::PointerDown => {
+				self.pointers.insert(id);
+			},
+			EventKind::PointerUp | EventKind::PointerCancel => {
+				self.pointers.remove(&id);
+			},
+			EventKind::LostPointerCapture => self.pointers.clear(),
+			_ => {},
+		}
+	}
+
+	fn hold_image(
+		&mut self,
+		request: Arc<ImageRequest>,
+		image: PreparedImage,
+	) -> Option<PreparedImage> {
+		if self.pointers.is_empty() {
+			Some(image)
+		} else {
+			self.held = Some((request, image));
+			None
+		}
+	}
+
+	fn take_held(&mut self) -> Option<(Arc<ImageRequest>, PreparedImage)> {
+		if self.pointers.is_empty() {
+			self.held.take()
+		} else {
+			None
+		}
+	}
+
+	fn finish_image(&mut self, request: &ImageRequest) {
+		if self
+			.active
+			.as_ref()
+			.is_none_or(|active| active.serial != request.serial)
+		{
+			return;
+		}
+		self.active = None;
+		if let Some(item) = self.items.get_mut(&request.id)
+			&& item
+				.pending
+				.as_ref()
+				.is_some_and(|pending| pending.serial == request.serial)
+		{
+			item.pending = None;
+		}
+	}
+}
+
+enum PreparedImage {
+	Asset(Asset),
+	Svg(SvgPicture),
 }
 
 impl Board {
@@ -71,6 +246,26 @@ impl Board {
 		);
 		let view = CanvasView::mount(ui, root, editor, Options { keys: false, chrome: true });
 		let state = Rc::new(RefCell::new(State { next: 1, ..State::default() }));
+		for kind in [
+			EventKind::PointerDown,
+			EventKind::PointerUp,
+			EventKind::PointerCancel,
+			EventKind::LostPointerCapture,
+		] {
+			let board = Self { view: view.clone(), state: Rc::clone(&state) };
+			ui.on_capture_event(view.surface(), kind, move |ui, event| {
+				board
+					.state
+					.borrow_mut()
+					.pointer(event.kind, event.pointer.id);
+				if event.kind != EventKind::PointerDown {
+					let board = Self { view: board.view.clone(), state: Rc::clone(&board.state) };
+					// Capture runs before the canvas commits/cancels the final
+					// gesture sample. Deliver only after that dispatch finishes.
+					ui.after_for(root, 0.0, move |ui| board.resume_images(ui));
+				}
+			});
+		}
 		let edits = Rc::clone(&state);
 		let drawing = view.clone();
 		ui.on_action::<CanvasEvent>(root, move |ui, event| {
@@ -149,6 +344,9 @@ impl Board {
 			return;
 		};
 		let mut state = self.state.borrow_mut();
+		if state.closed {
+			return;
+		}
 		state.revision = scene.get("revision").and_then(Value::as_u64).unwrap_or(0);
 		let editor = self.view.editor();
 		let doc = editor.doc();
@@ -199,7 +397,6 @@ impl Board {
 				});
 			}
 		}
-		let mut images = Vec::new();
 		let mut bindings = BTreeMap::new();
 		let mut bound = false;
 		let ordered = items
@@ -214,7 +411,7 @@ impl Board {
 				bindings = targets(&state);
 				bound = true;
 			}
-			let State { items, next, .. } = &mut *state;
+			let State { items, next, image_seq, assets, .. } = &mut *state;
 			let item = items.get_mut(id).expect("allocated scene item");
 			// Arrows can acquire a newly arrived target without a source edit.
 			if item.source == *source && text(source, "kind") != "arrow" {
@@ -222,24 +419,19 @@ impl Board {
 			}
 			let first = item.source.is_null();
 			let parts = convert(source, item, &bindings, next);
+			if let Some((_, asset)) = &item.image
+				&& doc.asset(asset.id).is_none()
+				&& parts
+					.values()
+					.any(|shape| matches!(&shape.kind, Kind::Image(image) if image.asset == asset.id))
+			{
+				assets.insert(asset.id);
+				ops.push(Op::PutAsset(asset.clone()));
+			}
 			reconcile(doc, &item.parts, &parts, first, &mut ops);
 			item.parts = parts;
 			item.source = source.clone();
-			if matches!(text(source, "kind"), "svg" | "mermaid" | "image") {
-				let source = text(source, "source");
-				if !source.is_empty()
-					&& source != "camera"
-					&& item.image.as_ref().is_none_or(|(s, _)| s != source)
-					&& item.pending.as_deref() != Some(source)
-				{
-					item.pending = Some(source.to_owned());
-					images.push((
-						id.to_owned(),
-						text(&item.source, "kind").to_owned(),
-						source.to_owned(),
-					));
-				}
-			}
+			item.queue_image(id, image_seq);
 		}
 		let selection = scene.get("selection").cloned().unwrap_or(Value::Null);
 		let focus = scene.get("focus").cloned().unwrap_or(Value::Null);
@@ -278,9 +470,8 @@ impl Board {
 				editor.select(&previous);
 			});
 		}
-		for (id, kind, source) in images {
-			self.image(ui, id, kind, source);
-		}
+		self.collect_assets(ui);
+		self.image(ui);
 		if empty {
 			self.fit(ui);
 		}
@@ -299,123 +490,182 @@ impl Board {
 		self.view.run(ui, Command::ZoomToFit);
 	}
 
-	fn image(&self, ui: &mut Document, id: String, kind: String, source: String) {
-		if kind == "image"
-			&& let Some(asset) = Asset::from_data_url(&source)
-		{
-			self.land_image(ui, &id, &source, asset);
-			return;
-		}
-		if kind == "mermaid" {
-			let fonts = ui.fonts.registrations();
-			let dark = ui.context::<Theme>(self.view.root()) == Some(&Theme::Dark);
-			let theme = if dark {
-				stencil_diagram::Theme::DARK
-			} else {
-				stencil_diagram::Theme::LIGHT
-			};
-			let (tx, rx) = flume::bounded(1);
-			let board = Self { view: self.view.clone(), state: Rc::clone(&self.state) };
-			let answer_id = id.clone();
-			let answer_source = source.clone();
-			let wake =
-				ui.receive(
-					self.view.root(),
-					rx,
-					move |ui, result: Result<String, String>| match result {
-						Ok(svg) => board.svg(ui, answer_id.clone(), answer_source.clone(), &svg),
-						Err(error) => board.image_error(ui, &answer_id, &answer_source, &error),
-					},
-				);
-			let work_source = source.clone();
-			if let Err(error) = stencil_thread::Builder::new("call-diagram", stencil_thread::Qos::User)
-				.spawn(move || {
-					let fonts = stencil_diagram::Fonts::from_registrations(&fonts);
-					let result = stencil_diagram::render(&work_source, &theme, &fonts)
-						.map(|diagram| diagram.svg)
-						.map_err(|error| error.to_string());
-					let _ = tx.send(result);
-					wake.wake();
-				}) {
-				self.image_error(ui, &id, &source, &error.to_string());
-			}
-		} else {
-			self.svg(ui, id, source.clone(), &source);
-		}
-	}
-
-	fn svg(&self, ui: &mut Document, id: String, source: String, markup: &str) {
-		if !self
-			.state
-			.borrow()
-			.items
-			.get(&id)
-			.is_some_and(|item| text(&item.source, "source") == source)
-		{
-			return;
-		}
-		let Some(svg) = SvgPicture::parse(markup, &SvgFonts::of(&mut ui.fonts)) else {
-			self.image_error(ui, &id, &source, "This image could not be read.");
+	/// Like chat figures: one preparation in flight, only the newest queued
+	/// source, and the last successful drawing stays visible. Parsing/text
+	/// layout and PNG encoding run off the UI thread; only GPU readback is
+	/// queued on the document, at most once per board.
+	fn image(&self, ui: &mut Document) {
+		let Some(request) = self.state.borrow_mut().take_image(self.view.editor().doc()) else {
 			return;
 		};
-		let request = stencil_ui::picture::Picture::new(svg.svg, svg.pixels);
+		let fonts = SvgFonts::of(&mut ui.fonts);
+		let registrations = (request.input.kind == "mermaid").then(|| ui.fonts.registrations());
+		let dark = ui.context::<Theme>(self.view.root()) == Some(&Theme::Dark);
+		let (tx, rx) = flume::bounded(1);
 		let board = Self { view: self.view.clone(), state: Rc::clone(&self.state) };
-		ui.picture_for(self.view.root(), request, move |ui, pixels| {
-			if let Some(asset) = pixels
-				.and_then(|p| Picture::drawn(p, svg.size))
-				.and_then(|p| Asset::image(p.bytes))
-			{
-				board.land_image(ui, &id, &source, asset);
-			} else {
-				board.image_error(ui, &id, &source, "This image could not be drawn.");
-			}
+		let answer = Arc::clone(&request);
+		let wake =
+			ui.receive(self.view.root(), rx, move |ui, result: Result<PreparedImage, String>| {
+				if !board.accepts_image(&answer) {
+					board.finish_image(ui, &answer);
+					return;
+				}
+				match result {
+					Ok(image) => board.prepared_image(ui, Arc::clone(&answer), image),
+					Err(error) => {
+						board.image_error(ui, &answer, &error);
+						board.finish_image(ui, &answer);
+					},
+				}
+			});
+		stencil_thread::pool(stencil_thread::Qos::User).spawn(move || {
+			let result = (|| {
+				if request.input.kind == "image"
+					&& let Some(asset) = Asset::from_data_url(&request.input.source)
+				{
+					return Ok(PreparedImage::Asset(asset));
+				}
+				let markup = if let Some(registrations) = registrations {
+					let fonts = stencil_diagram::Fonts::from_registrations(&registrations);
+					let theme = if dark {
+						stencil_diagram::Theme::DARK
+					} else {
+						stencil_diagram::Theme::LIGHT
+					};
+					Some(
+						stencil_diagram::render(&request.input.source, &theme, &fonts)
+							.map_err(|error| error.to_string())?
+							.svg,
+					)
+				} else {
+					None
+				};
+				SvgPicture::parse(markup.as_deref().unwrap_or(&request.input.source), &fonts)
+					.map(PreparedImage::Svg)
+					.ok_or_else(|| String::from("This image could not be read."))
+			})();
+			let _ = tx.send(result);
+			wake.wake();
 		});
 	}
 
-	fn land_image(&self, ui: &mut Document, id: &str, source: &str, asset: Asset) {
-		let mut state = self.state.borrow_mut();
-		let roots = targets(&state);
-		let State { items, next, .. } = &mut *state;
-		let Some(item) = items
-			.get_mut(id)
-			.filter(|i| text(&i.source, "source") == source)
-		else {
+	fn prepared_image(&self, ui: &mut Document, request: Arc<ImageRequest>, image: PreparedImage) {
+		if !self.accepts_image(&request) {
+			self.finish_image(ui, &request);
 			return;
-		};
-		let empty = self.view.editor().doc().paint_order().is_empty();
-		item.image = Some((source.to_owned(), asset.clone()));
-		item.pending = None;
-		let parts = convert(&item.source, item, &roots, next);
-		let mut ops = vec![Op::PutAsset(asset)];
-		reconcile(self.view.editor().doc(), &item.parts, &parts, false, &mut ops);
-		item.parts = parts;
-		let roots = targets(&state);
-		let State { items, next, .. } = &mut *state;
-		for item in items
-			.values_mut()
-			.filter(|item| text(&item.source, "kind") == "arrow")
-		{
-			let parts = convert(&item.source, item, &roots, next);
-			reconcile(self.view.editor().doc(), &item.parts, &parts, false, &mut ops);
-			item.parts = parts;
 		}
-		drop(state);
-		self.view.receive(ui, &Change { ops });
+		let image = self
+			.state
+			.borrow_mut()
+			.hold_image(Arc::clone(&request), image);
+		match image {
+			Some(PreparedImage::Asset(asset)) => {
+				self.land_image(ui, &request, asset);
+				self.finish_image(ui, &request);
+			},
+			Some(PreparedImage::Svg(svg)) => self.svg(ui, request, svg),
+			None => {},
+		}
+	}
+
+	fn resume_images(&self, ui: &mut Document) {
+		let held = self.state.borrow_mut().take_held();
+		if let Some((request, image)) = held {
+			self.prepared_image(ui, request, image);
+		}
+		self.collect_assets(ui);
+		self.image(ui);
+	}
+
+	fn accepts_image(&self, request: &ImageRequest) -> bool {
+		let state = self.state.borrow();
+		state.accepts_image(request)
+			&& state
+				.items
+				.get(&request.id)
+				.is_some_and(|item| item.image_alive(self.view.editor().doc()))
+	}
+
+	fn finish_image(&self, ui: &mut Document, request: &ImageRequest) {
+		self.state.borrow_mut().finish_image(request);
+		self.image(ui);
+	}
+
+	fn svg(&self, ui: &mut Document, request: Arc<ImageRequest>, svg: SvgPicture) {
+		let picture = stencil_ui::picture::Picture::new(svg.svg, svg.pixels);
+		let board = Self { view: self.view.clone(), state: Rc::clone(&self.state) };
+		ui.picture_for(self.view.root(), picture, move |ui, pixels| {
+			if !board.accepts_image(&request) {
+				board.finish_image(ui, &request);
+				return;
+			}
+			let Some(pixels) = pixels else {
+				board.image_error(ui, &request, "This image could not be drawn.");
+				board.finish_image(ui, &request);
+				return;
+			};
+			let (tx, rx) = flume::bounded(1);
+			let wake = ui.receive(board.view.root(), rx, move |ui, asset| {
+				if let Some(asset) = asset {
+					board.prepared_image(ui, Arc::clone(&request), PreparedImage::Asset(asset));
+				} else {
+					if board.accepts_image(&request) {
+						board.image_error(ui, &request, "This image could not be drawn.");
+					}
+					board.finish_image(ui, &request);
+				}
+			});
+			stencil_thread::pool(stencil_thread::Qos::User).spawn(move || {
+				let asset = Picture::drawn(pixels, svg.size).and_then(|p| Asset::image(p.bytes));
+				let _ = tx.send(asset);
+				wake.wake();
+			});
+		});
+	}
+
+	fn land_image(&self, ui: &mut Document, request: &ImageRequest, asset: Asset) {
+		let editor = self.view.editor();
+		let empty = editor.doc().paint_order().is_empty();
+		let ops = image_change(&mut self.state.borrow_mut(), editor.doc(), request, asset);
+		drop(editor);
+		if !ops.is_empty() {
+			self.view.receive(ui, &Change { ops });
+		}
+		self.collect_assets(ui);
 		if empty {
 			self.fit(ui);
 		}
 	}
 
-	fn image_error(&self, ui: &mut Document, id: &str, source: &str, error: &str) {
+	/// Removing unused content ids also lets the canvas release its decoded
+	/// image slots. Local undo/redo and hand-made copies still own their
+	/// assets, even after the agent replaces or removes the original.
+	fn collect_assets(&self, ui: &mut Document) {
+		let editor = self.view.editor();
+		let mut state = self.state.borrow_mut();
+		if !state.pointers.is_empty() {
+			return;
+		}
+		let ops = unused_assets(&mut state.assets, &editor);
+		drop(state);
+		drop(editor);
+		if !ops.is_empty() {
+			self.view.receive(ui, &Change { ops });
+		}
+	}
+
+	fn image_error(&self, ui: &mut Document, request: &ImageRequest, error: &str) {
 		let mut state = self.state.borrow_mut();
 		let State { items, next, .. } = &mut *state;
-		let Some(item) = items
-			.get_mut(id)
-			.filter(|i| text(&i.source, "source") == source)
-		else {
+		let Some(item) = items.get_mut(&request.id).filter(|item| {
+			item.image.is_none()
+				&& item
+					.pending
+					.as_ref()
+					.is_some_and(|pending| pending.serial == request.serial)
+		}) else {
 			return;
 		};
-		item.pending = None;
 		let root = item.parts["root"].id;
 		let native_id = item
 			.parts
@@ -452,6 +702,97 @@ impl Board {
 		drop(state);
 		self.view.receive(ui, &Change { ops });
 	}
+}
+
+fn image_change(
+	state: &mut State,
+	doc: &stencil_canvas::doc::Doc,
+	request: &ImageRequest,
+	asset: Asset,
+) -> Vec<Op> {
+	if !state.accepts_image(request)
+		|| !state.pointers.is_empty()
+		|| state
+			.items
+			.get(&request.id)
+			.is_none_or(|item| !item.image_alive(doc))
+	{
+		return Vec::new();
+	}
+	let roots = targets(state);
+	if doc.asset(asset.id).is_none() {
+		state.assets.insert(asset.id);
+	}
+	let State { items, next, .. } = state;
+	let item = items.get_mut(&request.id).expect("current image item");
+	item.image = Some((request.input.clone(), asset.clone()));
+	let parts = convert(&item.source, item, &roots, next);
+	let mut ops = if doc.asset(asset.id).is_none() {
+		vec![Op::PutAsset(asset)]
+	} else {
+		Vec::new()
+	};
+	reconcile(doc, &item.parts, &parts, false, &mut ops);
+	item.parts = parts;
+	let roots = targets(state);
+	let State { items, next, .. } = state;
+	for item in items
+		.values_mut()
+		.filter(|item| text(&item.source, "kind") == "arrow")
+	{
+		let parts = convert(&item.source, item, &roots, next);
+		reconcile(doc, &item.parts, &parts, false, &mut ops);
+		item.parts = parts;
+	}
+	ops
+}
+
+fn unused_assets(owned: &mut BTreeSet<AssetId>, editor: &Editor) -> Vec<Op> {
+	if owned.is_empty() {
+		return Vec::new();
+	}
+	let mut used: BTreeSet<_> = editor
+		.doc()
+		.records()
+		.shapes()
+		.filter_map(|shape| {
+			if let Kind::Image(image) = &shape.kind {
+				Some(image.asset)
+			} else {
+				None
+			}
+		})
+		.collect();
+	if owned.is_subset(&used) {
+		return Vec::new();
+	}
+	for entry in editor
+		.history()
+		.undoable()
+		.chain(editor.history().redoable())
+	{
+		for write in entry.writes() {
+			if let stencil_canvas::doc::Write::Shape(before, after) = write {
+				for shape in before.into_iter().chain(after) {
+					if let Kind::Image(image) = &shape.kind {
+						used.insert(image.asset);
+					}
+				}
+			}
+		}
+	}
+	let mut ops = Vec::new();
+	owned.retain(|id| {
+		if used.contains(id) {
+			true
+		} else {
+			if editor.doc().asset(*id).is_some() {
+				ops.push(Op::RemoveAsset(*id));
+			}
+			false
+		}
+	});
+	ops
 }
 
 struct Target {
@@ -660,17 +1001,15 @@ fn convert(
 			);
 		},
 		"svg" | "mermaid" | "image" => {
-			if let Some((source_text, asset)) = &old.image
-				&& source_text == text(source, "source")
-			{
-				put("image", 0.0, 0.0, Kind::Image(Image { asset: asset.id, w, h, crop: None }));
-			} else if matches!(text(source, "source"), "" | "camera") {
+			if matches!(text(source, "source"), "" | "camera") {
 				let label = if label.is_empty() && text(source, "source") == "camera" {
 					"Camera"
 				} else {
 					label
 				};
 				put("frame", 0.0, 0.0, geo(Form::Rect, w, h, label, None));
+			} else if let Some((_, asset)) = &old.image {
+				put("image", 0.0, 0.0, Kind::Image(Image { asset: asset.id, w, h, crop: None }));
 			} else if let Some(image) = old.parts.get("image") {
 				parts.insert(String::from("image"), image.clone());
 			}
@@ -997,6 +1336,299 @@ fn context(view: &CanvasView, state: &State) -> Value {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn image_board() -> (State, Editor) {
+		let root = Shape::new(Id(1), ZIndex::first(), Kind::Group);
+		let item = Item {
+			source:  json!({ "id": "drawing", "kind": "svg", "source": "first",
+				"x": 10, "y": 20, "w": 320, "h": 180 }),
+			parts:   BTreeMap::from([(String::from("root"), root.clone())]),
+			image:   None,
+			pending: None,
+		};
+		let state = State {
+			items: BTreeMap::from([(String::from("drawing"), item)]),
+			next: 2,
+			..State::default()
+		};
+		let editor = Editor::new(Snapshot { shapes: vec![root], ..Snapshot::default() }, 91);
+		(state, editor)
+	}
+
+	fn queue(state: &mut State, source: &str) {
+		let State { items, image_seq, .. } = state;
+		let item = items.get_mut("drawing").unwrap();
+		item.source["source"] = json!(source);
+		item.queue_image("drawing", image_seq);
+	}
+
+	fn asset(serial: u128) -> Asset {
+		// The reconciliation owns encoded bytes, not their decoding.
+		Asset {
+			id:     AssetId(serial),
+			mime:   String::from("image/png"),
+			width:  320,
+			height: 180,
+			bytes:  Arc::from(serial.to_le_bytes()),
+		}
+	}
+
+	fn land(state: &mut State, editor: &mut Editor, request: &ImageRequest, asset: Asset) {
+		let ops = image_change(state, editor.doc(), request, asset);
+		editor.receive(&Change { ops });
+		let ops = unused_assets(&mut state.assets, editor);
+		editor.receive(&Change { ops });
+		state.finish_image(request);
+	}
+
+	#[test]
+	fn sequential_svg_frames_replace_one_image_without_asset_or_undo_growth() {
+		let (mut state, mut editor) = image_board();
+		let mut image = None;
+		for serial in 1..=128 {
+			queue(&mut state, &format!("frame {serial}"));
+			let request = state.take_image(editor.doc()).unwrap();
+			land(&mut state, &mut editor, &request, asset(serial));
+			let id = state.items["drawing"].parts["image"].id;
+			assert_eq!(*image.get_or_insert(id), id);
+			assert_eq!(editor.doc().paint_order(), &[id]);
+			assert_eq!(editor.doc().records().shapes().len(), 2);
+			assert_eq!(editor.doc().records().assets().len(), 1);
+			assert_eq!(state.assets.len(), 1);
+			assert!(!editor.history().can_undo(), "frames are not a person's undo steps");
+			let Kind::Image(frame) = &editor.doc().shape(id).unwrap().kind else {
+				panic!("the same native image survives every frame");
+			};
+			assert_eq!(frame.asset, AssetId(serial));
+			assert_eq!((frame.w, frame.h), (320.0, 180.0));
+		}
+	}
+
+	#[test]
+	fn newest_queued_source_wins_without_starving_live_frames() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "first");
+		let first = state.take_image(editor.doc()).unwrap();
+		let mut queued = Vec::new();
+		for serial in 2..=128 {
+			queue(&mut state, &format!("frame {serial}"));
+			queued.push(Arc::downgrade(state.items["drawing"].pending.as_ref().unwrap()));
+			assert!(state.take_image(editor.doc()).is_none(), "one expensive job at a time");
+		}
+		assert!(
+			queued[..queued.len() - 1]
+				.iter()
+				.all(|old| old.upgrade().is_none()),
+			"superseded source buffers are released, not cached as a stream history"
+		);
+		land(&mut state, &mut editor, &first, asset(1));
+		assert_eq!(editor.doc().paint_order().len(), 1, "an in-flight frame still appears");
+		let newest = state.take_image(editor.doc()).unwrap();
+		assert_eq!(newest.input.source.as_ref(), "frame 128");
+		land(&mut state, &mut editor, &newest, asset(128));
+		assert!(
+			image_change(&mut state, editor.doc(), &first, asset(1)).is_empty(),
+			"a retired result cannot replace completion"
+		);
+		assert!(state.take_image(editor.doc()).is_none());
+	}
+
+	#[test]
+	fn late_image_results_cannot_revive_removed_replaced_or_closed_items() {
+		let (mut state, editor) = image_board();
+		queue(&mut state, "first");
+		let request = state.take_image(editor.doc()).unwrap();
+		let item = state.items.remove("drawing").unwrap();
+		assert!(image_change(&mut state, editor.doc(), &request, asset(1)).is_empty());
+		state.items.insert(String::from("drawing"), item);
+		state
+			.items
+			.get_mut("drawing")
+			.unwrap()
+			.parts
+			.get_mut("root")
+			.unwrap()
+			.id = Id(99);
+		assert!(image_change(&mut state, editor.doc(), &request, asset(1)).is_empty());
+		state
+			.items
+			.get_mut("drawing")
+			.unwrap()
+			.parts
+			.get_mut("root")
+			.unwrap()
+			.id = Id(1);
+		state.closed = true;
+		assert!(image_change(&mut state, editor.doc(), &request, asset(1)).is_empty());
+		state.finish_image(&request);
+		assert!(state.take_image(editor.doc()).is_none());
+	}
+
+	#[test]
+	fn reverting_to_a_shown_source_cancels_a_different_inflight_source() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "first");
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		queue(&mut state, "second");
+		let second = state.take_image(editor.doc()).unwrap();
+		queue(&mut state, "first");
+		assert!(image_change(&mut state, editor.doc(), &second, asset(2)).is_empty());
+		state.finish_image(&second);
+		assert!(state.take_image(editor.doc()).is_none());
+		let id = state.items["drawing"].parts["image"].id;
+		assert!(matches!(&editor.doc().shape(id).unwrap().kind,
+			Kind::Image(image) if image.asset == AssetId(1)));
+	}
+
+	#[test]
+	fn live_frames_preserve_hand_placement_crop_and_deletions() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "first");
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		let id = state.items["drawing"].parts["image"].id;
+		let root = state.items["drawing"].parts["root"].id;
+		let mut group = editor.doc().shape(root).unwrap().clone();
+		group.x = 200.0;
+		group.y = 150.0;
+		editor.receive(&Change::from(Op::Put(group.clone())));
+		let mut moved = editor.doc().shape(id).unwrap().clone();
+		moved.x = 90.0;
+		moved.y = 70.0;
+		let Kind::Image(image) = &mut moved.kind else {
+			unreachable!()
+		};
+		image.w = 640.0;
+		image.crop = Some(stencil_canvas::model::Crop { x: 5.0, y: 10.0, w: 100.0, h: 80.0 });
+		// Receive is sufficient here: reconciliation consults actual shapes,
+		// not an event or a separate "user edited" flag.
+		editor.receive(&Change::from(Op::Put(moved.clone())));
+		queue(&mut state, "second");
+		let second = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &second, asset(2));
+		let frame = editor.doc().shape(id).unwrap();
+		assert_eq!((frame.x, frame.y), (moved.x, moved.y));
+		assert_eq!(editor.doc().shape(root), Some(&group));
+		assert!(matches!(&frame.kind, Kind::Image(image)
+		if image.w == 640.0 && image.h == 180.0 && image.asset == AssetId(2)
+			&& image.crop == Some(stencil_canvas::model::Crop {
+				x: 5.0, y: 10.0, w: 100.0, h: 80.0
+			})));
+
+		queue(&mut state, "third");
+		let third = state.take_image(editor.doc()).unwrap();
+		editor.receive(&Change::from(Op::Remove(id)));
+		assert!(image_change(&mut state, editor.doc(), &third, asset(3)).is_empty());
+		state.finish_image(&third);
+		queue(&mut state, "fourth");
+		assert!(state.take_image(editor.doc()).is_none());
+		assert!(editor.doc().shape(id).is_none());
+
+		// A root deleted before the very first image lands is also final.
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "first");
+		let request = state.take_image(editor.doc()).unwrap();
+		editor.receive(&Change::from(Op::Remove(Id(1))));
+		assert!(image_change(&mut state, editor.doc(), &request, asset(4)).is_empty());
+		assert!(editor.doc().paint_order().is_empty());
+	}
+
+	#[test]
+	fn frames_wait_for_the_last_contact_and_canceled_capture_without_losing_the_move() {
+		for release in [EventKind::PointerUp, EventKind::PointerCancel, EventKind::LostPointerCapture]
+		{
+			let (mut state, mut editor) = image_board();
+			queue(&mut state, "first");
+			let first = state.take_image(editor.doc()).unwrap();
+			land(&mut state, &mut editor, &first, asset(1));
+			let id = state.items["drawing"].parts["image"].id;
+			let mut captured = editor.doc().shape(id).unwrap().clone();
+			queue(&mut state, "second");
+			let second = state.take_image(editor.doc()).unwrap();
+			state.pointer(EventKind::PointerDown, 7);
+			state.pointer(EventKind::PointerDown, 8);
+			assert!(
+				state
+					.hold_image(Arc::clone(&second), PreparedImage::Asset(asset(2)))
+					.is_none()
+			);
+			assert!(state.take_held().is_none());
+			assert!(image_change(&mut state, editor.doc(), &second, asset(2)).is_empty());
+			captured.x = 140.0;
+			editor.receive(&Change::from(Op::Put(captured)));
+			state.pointer(EventKind::PointerUp, 7);
+			assert!(state.take_held().is_none(), "a second contact still owns captured shapes");
+			state.pointer(release, 8);
+			let (request, PreparedImage::Asset(frame)) = state.take_held().unwrap() else {
+				unreachable!()
+			};
+			land(&mut state, &mut editor, &request, frame);
+			let image = editor.doc().shape(id).unwrap();
+			assert_eq!(image.x, 140.0);
+			assert!(matches!(&image.kind, Kind::Image(image) if image.asset == AssetId(2)));
+			assert_eq!(editor.doc().records().assets().len(), 1);
+		}
+	}
+
+	#[test]
+	fn removing_an_image_releases_only_assets_the_board_introduced() {
+		for uploaded in [false, true] {
+			let (mut state, mut editor) = image_board();
+			if uploaded {
+				editor.receive(&Change::from(Op::PutAsset(asset(1))));
+			}
+			queue(&mut state, "first");
+			let request = state.take_image(editor.doc()).unwrap();
+			land(&mut state, &mut editor, &request, asset(1));
+			let item = state.items.remove("drawing").unwrap();
+			editor.receive(&Change {
+				ops: item
+					.parts
+					.values()
+					.map(|shape| Op::Remove(shape.id))
+					.collect(),
+			});
+			let ops = unused_assets(&mut state.assets, &editor);
+			editor.receive(&Change { ops });
+			assert!(state.assets.is_empty());
+			assert_eq!(
+				editor.doc().asset(AssetId(1)).is_some(),
+				uploaded,
+				"removing agent content must not garbage-collect an existing user upload"
+			);
+		}
+	}
+
+	#[test]
+	fn replaced_assets_stay_with_hand_copies_and_undo_redo() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "first");
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		let id = state.items["drawing"].parts["image"].id;
+		let mut copy = editor.doc().shape(id).unwrap().clone();
+		copy.id = Id(99);
+		copy.parent = None;
+		editor.receive(&Change::from(Op::Put(copy.clone())));
+		queue(&mut state, "second");
+		let second = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &second, asset(2));
+		assert!(editor.doc().asset(AssetId(1)).is_some(), "a hand copy still shows it");
+
+		// A real local deletion records the copy in undo history.
+		editor.select(&[copy.id]);
+		editor.run(Command::Delete);
+		let ops = unused_assets(&mut state.assets, &editor);
+		editor.receive(&Change { ops });
+		assert!(editor.doc().shape(copy.id).is_none());
+		assert!(editor.doc().asset(AssetId(1)).is_some(), "undo still needs its pixels");
+		editor.run(Command::Undo);
+		assert_eq!(editor.doc().shape(copy.id), Some(&copy));
+		let ops = unused_assets(&mut state.assets, &editor);
+		editor.receive(&Change { ops });
+		assert!(editor.doc().asset(AssetId(1)).is_some(), "redo still owns its image");
+	}
 
 	#[test]
 	fn agent_relabels_without_moving_a_hand_moved_shape() {

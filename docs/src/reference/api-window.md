@@ -1472,8 +1472,11 @@ end
 `open` places an empty whiteboard (`how` defaults to `"beside"`) and
 resolves to its pane once it can be read and edited; it fails after 10
 seconds if the block never shows. A nil `pane` is the focused whiteboard,
-else the only one open; naming a `cx.canvas` panel or another block kind
-raises.
+else the only one open. During a Style voice call, pass the chat's pane ID
+explicitly to read or edit its in-call whiteboard. Reading leaves it hidden;
+the first successful edit reveals it without opening another pane. Later
+edits respect a board the user has put away. Ending the call releases the
+board. A `cx.canvas` panel or another block kind raises.
 
 `read` lists shapes back to front, each group before what is inside it,
 with `id`, `type`, the page box of its frame (`x`, `y`, `w`, `h`), text and

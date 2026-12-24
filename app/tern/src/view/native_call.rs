@@ -74,6 +74,7 @@ pub(super) struct Call {
 	options:    bool,
 	presenting: bool,
 	drawing:    bool,
+	board_seen: bool,
 	board:      Option<board::Board>,
 	image:      Option<ImageKey>,
 }
@@ -226,6 +227,7 @@ fn mount(
 		options: false,
 		visible: true,
 		drawing: false,
+		board_seen: false,
 		presenting: false,
 		board: None,
 		image: None,
@@ -333,6 +335,41 @@ pub(super) fn canvas(app: &Tern) -> Option<&CanvasView> {
 	app.call.as_ref()?.board.as_ref().map(board::Board::view)
 }
 
+/// Scripts use the chat's real pane id, never the internal canvas shortcut key.
+pub(super) fn owns(app: &Tern, id: u64) -> bool {
+	app.call.as_ref().is_some_and(|call| call.pane == id)
+}
+
+/// A read must not raise the board, but it needs the area a first edit will
+/// occupy.
+pub(super) fn prepare_board(app: &mut Tern) {
+	let Some(call) = &app.call else { return };
+	if call.board.is_some() {
+		return;
+	}
+	let node = call.nodes.board;
+	let size = app.ui.box_size(call.nodes.person);
+	let mounted = board::Board::mount(app, node);
+	if size.w > 0.0 && size.h > 0.0 {
+		mounted
+			.view()
+			.edit(&mut app.ui, |editor, _| editor.set_view(size.as_dsize().into()));
+	}
+	app.call.as_mut().unwrap().board = Some(mounted);
+}
+
+/// Reveal the first accepted drawing, never a failed batch or an edit to a
+/// board the user has already put away. Leave the chat scroll position alone.
+pub(super) fn edited(app: &mut Tern, id: u64) {
+	if let Some(call) = &app.call
+		&& call.pane == id
+		&& !call.board_seen
+	{
+		call.send(json!({"type":"canvas","open":true}));
+		board(app, true, None);
+	}
+}
+
 pub(super) fn board_changed(app: &mut Tern, context: Value) {
 	if let Some(c) = &app.call {
 		c.send(json!({"type":"board","context":context}));
@@ -346,11 +383,11 @@ fn board(app: &mut Tern, open: bool, scene: Option<&Value>) {
 	if c.board.is_none()
 		&& (open || scene.is_some_and(|v| v["items"].as_array().is_some_and(|a| !a.is_empty())))
 	{
-		let mounted = board::Board::mount(app, c.nodes.board);
-		app.call.as_mut().unwrap().board = Some(mounted);
+		prepare_board(app);
 	}
 	let c = app.call.as_mut().unwrap();
 	c.drawing = open;
+	c.board_seen |= open;
 	c.presenting = false;
 	c.paint(&mut app.ui);
 	if let Some(board) = &c.board {

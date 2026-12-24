@@ -28,7 +28,7 @@ use tern_plugins::catalog::CANVAS;
 use super::Phase;
 #[cfg(native)]
 use crate::files::hub::expand_home;
-use crate::view::{Tern, read::kind as block_kind};
+use crate::view::{Tern, native_call, read::kind as block_kind};
 
 /// Shapes [`read`] lists unless told otherwise.
 const SHAPES: u64 = 200;
@@ -159,13 +159,19 @@ const SPREADS: [(&str, Command); 2] =
 /// What `flip` takes.
 const FLIPS: [(&str, Command); 2] = [("horizontal", Command::FlipH), ("vertical", Command::FlipV)];
 
-/// Canvas block `pane`; with `None` the focused canvas block, else the only
-/// one open.
+/// Canvas block or explicitly addressed call. An omitted target still
+/// means the focused canvas block, else the only one open.
 ///
 /// # Errors
 /// No such pane; a pane of another kind (a `cx.canvas` panel is named as
 /// such: it is no whiteboard); a block still opening; none or several open.
-pub fn block(app: &Tern, pane: Option<u64>) -> Result<u64, String> {
+pub fn block(app: &mut Tern, pane: Option<u64>) -> Result<u64, String> {
+	if let Some(id) = pane
+		&& native_call::owns(app, id)
+	{
+		native_call::prepare_board(app);
+		return Ok(id);
+	}
 	let open: Vec<u64> = app
 		.stage
 		.registered_views::<crate::view::canvas::CanvasBlockView>()
@@ -326,7 +332,7 @@ pub fn edit(app: &mut Tern, id: u64, edits: &[Value]) -> Result<Value, String> {
 	if edits.is_empty() {
 		return Err(tr!("blocks.canvas.no_edits").into_owned());
 	}
-	super::view_edit(app, id, |editor, measure| {
+	let report = super::view_edit(app, id, |editor, measure| {
 		let mut script = Script::default();
 		let mut batch = editor.batch(measure);
 		for (at, edit) in edits.iter().enumerate() {
@@ -346,7 +352,9 @@ pub fn edit(app: &mut Tern, id: u64, edits: &[Value]) -> Result<Value, String> {
 		}
 		Ok(script.report(editor))
 	})
-	.ok_or_else(|| tr!("blocks.canvas.canvas_block_id_is_gone", id = id))?
+	.ok_or_else(|| tr!("blocks.canvas.canvas_block_id_is_gone", id = id))??;
+	native_call::edited(app, id);
+	Ok(report)
 }
 
 /// The page area the user sees, where the camera lands when it flies (as

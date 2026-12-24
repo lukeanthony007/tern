@@ -81,7 +81,7 @@ impl UserData for WhiteboardCx<'_> {
 				},
 			};
 			let mut app = borrow(&cx.app)?;
-			let id = target(&app, pane)?;
+			let id = target(&mut app, pane)?;
 			let mut value = script::read(&mut app, id, &query).map_err(mlua::Error::runtime)?;
 			value["block"] = json!(lua_id(id));
 			luajson::from_json(lua, &value)
@@ -98,7 +98,7 @@ impl UserData for WhiteboardCx<'_> {
 				},
 			};
 			let mut app = borrow(&cx.app)?;
-			let id = target(&app, pane)?;
+			let id = target(&mut app, pane)?;
 			let value = script::edit(&mut app, id, &edits).map_err(mlua::Error::runtime)?;
 			luajson::from_json(lua, &value)
 		});
@@ -107,7 +107,7 @@ impl UserData for WhiteboardCx<'_> {
 
 /// The whiteboard `pane` names (an id or resolve spec); with nil the
 /// focused one, else the only one open.
-fn target(app: &Tern, pane: Value) -> mlua::Result<u64> {
+fn target(app: &mut Tern, pane: Value) -> mlua::Result<u64> {
 	let pane = match pane {
 		Value::Nil => None,
 		pane => Some(resolve(app, pane)?.ok_or_else(|| {
