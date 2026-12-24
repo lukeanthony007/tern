@@ -12,7 +12,7 @@ mod menu;
 
 use stencil_hash::HashSet;
 use stencil_i18n::tr;
-use stencil_ui::{NodeId, ui};
+use stencil_ui::{EventKind, NodeId, PointerType, ui};
 use tern_icons::Icon;
 
 use super::super::components;
@@ -22,6 +22,7 @@ use crate::{
 	view::{
 		Tern,
 		deck::{self, Mark},
+		panedrag::{self, Dragged},
 		reactive::{self, Change, Phase, Reaction},
 		stage,
 	},
@@ -32,6 +33,18 @@ pub(super) fn mount(app: &mut Tern, body: NodeId) {
 	let list = components::node(&mut app.ui, body, "ws-ag-list");
 	app.ui.set_state(list, Folded::default());
 	menu::attach(app, body, list);
+	// The list can reorder on a status update. Pick up the pane id now,
+	// not a row index or the current tab. As in Explorer, fingers scroll.
+	app.ui.on_event(list, EventKind::PointerDown, |doc, ev| {
+		if ev.pointer.kind != PointerType::Touch
+			&& let Some(row) = doc.closest(ev.target, ".ws-ag-row")
+			&& let Some(pane) = doc
+				.attr(row, "data-agent-pane")
+				.and_then(|v| v.text()?.parse().ok())
+		{
+			panedrag::arm(doc, Dragged::Pane(pane), ev);
+		}
+	});
 	app.ui.on_action::<Pick>(list, move |doc, pick| {
 		match pick {
 			Pick::Fold(key) => {

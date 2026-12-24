@@ -28,7 +28,7 @@ versions (`src/changelog.rs`).
 - **Read aloud**: click the speaker under a chat reply to hear it locally. The player opens at the top right of that pane. Drag it to dock against the nearest edge or expand it to skip, seek or change speed. Playing another pane pauses the first.
 - **Chat history**: fold a thought with its completed tools and reopen it without losing expanded results. Running and failed calls stay visible. Hover over the prompt rail and scroll to preview one turn at a time, then click to jump. Style desktops keep earlier turns visible across OMP context compaction.
 - **Desktop frame**: matching compact sidebar menus, a compose icon for new agents, smooth resizing, and the same glass opacity as the standard Tiles layout.
-- **Agents sidebar**: right-click an agent, a folder or empty space for actions, or use Shift+F10. New workspace opens an agent in a folder you choose.
+- **Agents sidebar**: drag an agent to a pane edge to tile it, the center to swap or a tab to move it there. Right-click or press Shift+F10 for actions. New workspace opens an agent in a folder you choose.
 - **Interface zoom**: on PC, Ctrl+plus or Ctrl+minus resizes only the frame, not block contents. Ctrl+= works too; Ctrl+Alt+Shift+0 resets it.
 - **Block zoom**: Ctrl+scroll or Ctrl+Shift+scroll resizes the selected block, even over a sidebar. On a whiteboard, including in a call, it zooms the drawing without resizing chat or controls. On PC, Ctrl+Alt+Shift+plus/minus also works. Each block remembers its size.
 - **Native surfaces**: compose live widgets, commands and navigation in bars, resizable rails and floating ornaments around Tiles

@@ -95,8 +95,7 @@ pub fn mount(ui: &mut Document, button: NodeId, icon: IconHandle, strip: NodeId)
 		ui!(patch ui, btn =>
 			<button class="icon-btn tb-blk" style:--i={i} aria-label={name.clone()} title={title(&name, command)}
 				on:pointerdown={move |doc, ev| {
-					let ev = ev.clone();
-					super::defer_tracked(doc, move |app| panedrag::arm(app, Dragged::Block(command), &ev));
+					panedrag::arm(doc, Dragged::Block(command), ev);
 				}}
 				on:click={move |doc, _| super::defer(doc, move |app| choose(app, command))}/>
 		);
@@ -180,7 +179,7 @@ fn arm(app: &mut Tern, ev: &Event) {
 		return;
 	}
 	if app.tabbar.add.open {
-		panedrag::arm(app, Dragged::Block(LEAD.1), ev);
+		panedrag::arm(&mut app.ui, Dragged::Block(LEAD.1), ev);
 		return;
 	}
 	let Some(button) = app.tabbar.add.button else {

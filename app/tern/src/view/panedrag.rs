@@ -6,7 +6,8 @@
 //! clear of the grid; it grows into a dotted pill when pointed at) on hover,
 //! which is the handle (a touch-first window shows a split pane's
 //! outright: fingers hover nothing); a tab's only pane has one too, so it
-//! can merge into another tab (its own tab closes). A press on a handle,
+//! can merge into another tab (its own tab closes). An Agents sidebar row
+//! picks up that same pane without switching tabs. A press on a handle,
 //! mouse, pen or finger, arms the drag; past [`THRESHOLD`] px of travel the
 //! pane leaves as a system drag (`Document::start_drag`, HTML5 semantics)
 //! carrying `tern-pane:<id>` text, which on iOS, Android and the web stays
@@ -53,7 +54,7 @@
 //! `keys`).
 
 use stencil_i18n::tr;
-use stencil_kit::drag::{self, Arm, Axis, Zone};
+use stencil_kit::drag::{self, Zone};
 use stencil_math::{Size, Vec2};
 use stencil_ui::{
 	Document, DragData, DragOps, DropOp, Event, EventKind, InlineStyle, NodeId, PointerButton,
@@ -67,7 +68,7 @@ use tern_icons::Icon;
 #[derive(Clone, Copy, Default)]
 struct ActiveDrag(Option<Dragged>);
 
-use super::{Tern, commands::Command, workplane};
+use super::{Tern, commands::Command, drag_out, workplane};
 use crate::{
 	layout::{Dir, Place, Rect},
 	session::hosts::host_of,
@@ -138,8 +139,6 @@ pub struct Hover {
 /// The drag state.
 #[derive(Debug, Default)]
 pub struct PaneDrag {
-	/// A pressed handle: what it picks up and where the press started.
-	press:    Option<(Dragged, Arm)>,
 	/// What is being dragged.
 	dragging: Option<Dragged>,
 	/// Where it would land.
@@ -203,15 +202,6 @@ pub fn mount(app: &mut Tern) {
 		true
 	});
 	let body = app.ui.body();
-	// Most moves arm nothing: only one that starts a drag presents anew
-	// ([`pointermove_at`]).
-	app.ui.on_event(body, EventKind::PointerMove, |doc, ev| {
-		let (x, y) = (ev.x, ev.y);
-		super::defer_tracked(doc, move |app| pointermove_at(app, x, y));
-	});
-	app.ui.on_event(body, EventKind::PointerUp, |doc, _| {
-		super::defer(doc, |app| app.pane_drag.press = None);
-	});
 	app.ui
 		.on_event(body, EventKind::DragEnd, |doc, _| super::defer(doc, end));
 }
@@ -232,10 +222,7 @@ pub fn attach_pane(ui: &mut Document, root: NodeId, pane: u64) {
 						super::guard::close(app, super::guard::Target::Pane(pane));
 					});
 				} else {
-					let ev = ev.clone();
-					super::defer(doc, move |app| {
-						arm(app, Dragged::Pane(pane), &ev);
-					});
+					arm(doc, Dragged::Pane(pane), ev);
 				}
 			}}
 			on:click={move |doc, ev| {
@@ -436,27 +423,12 @@ pub fn middle_close(app: &mut Tern, pane: u64, ev: &mut Event) -> bool {
 	true
 }
 
-/// A primary press on a handle (a pane's, or a strip block's icon): arms a
-/// drag of `dragged`.
-pub fn arm(app: &mut Tern, dragged: Dragged, ev: &Event) {
+/// A primary press on a grip, Agents row or block icon. A release short
+/// of the threshold still clicks the handle normally.
+pub fn arm(doc: &mut Document, dragged: Dragged, ev: &Event) {
 	if ev.button == PointerButton::Primary && !ev.mods.secondary {
-		app.pane_drag.press = Some((dragged, Arm::new(Vec2::new(ev.x, ev.y), THRESHOLD, Axis::Both)));
+		drag_out::arm(doc, Vec2::new(ev.x, ev.y), drag_out::Source::Stage(dragged));
 	}
-}
-
-/// Past the threshold, an armed press starts the system drag.
-fn pointermove_at(app: &mut Tern, x: f32, y: f32) {
-	let _span = tracing::trace_span!("pane_drag").entered();
-	let Some((dragged, arm)) = &mut app.pane_drag.press else {
-		return;
-	};
-	if !arm.advance(Vec2::new(x, y)) {
-		return;
-	}
-	let dragged = *dragged;
-	app.pane_drag.press = None;
-	app.edited();
-	start(app, dragged);
 }
 
 /// Starts the system drag of `dragged`, from a handle's press past the
@@ -831,7 +803,7 @@ pub fn clear(app: &mut Tern) {
 		}
 		super::park::dragging(app, pane, false);
 	}
-	app.pane_drag.press = None;
+	drag_out::disarm(&mut app.ui);
 	let html = app.ui.root();
 	app.ui.remove_class(html, "tn-dragging");
 }
@@ -845,11 +817,11 @@ fn end(app: &mut Tern) {
 
 /// Esc during a drag: cancels it; false when none runs.
 pub fn cancel(app: &mut Tern) -> bool {
-	let on = app.pane_drag.dragging.is_some() || app.pane_drag.press.is_some();
-	if on {
-		finish_pane(app, drag::Finish::Cancel(None));
+	if app.pane_drag.dragging.is_none() {
+		return drag_out::disarm(&mut app.ui);
 	}
-	on
+	finish_pane(app, drag::Finish::Cancel(None));
+	true
 }
 
 #[cfg(test)]

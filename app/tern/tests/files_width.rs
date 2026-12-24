@@ -64,6 +64,38 @@ fn virtual_rows_keep_each_icon_and_name_on_one_line() {
 }
 
 #[test]
+fn an_explorer_press_drags_only_past_the_threshold_and_ends_cleanly() {
+	let name = "files-row-drag";
+	let mut session = files(name, 1280.0);
+	let path = tern::session::scratch_dir().join(name).join("README.md");
+	let selector = ".ft-row[data-name='readme.md']";
+	let ui = &session.app().ui;
+	let row = ui.query_all(selector).unwrap()[0];
+	let center = ui.rect_now(row).raw().center();
+	let x = center.x;
+	let y = center.y;
+	run(&mut session, &format!("down {x} {y}"));
+	run(&mut session, &format!("move {} {y}", x + 2.0));
+	assert!(session.app().ui.input().drag_out().is_none());
+	run(&mut session, "up");
+	run(&mut session, &format!("move {} {y}", x + 10.0));
+	assert!(session.app().ui.input().drag_out().is_none(), "release disarms the press");
+
+	run(&mut session, &format!("down {x} {y}"));
+	run(&mut session, &format!("move {x} {}", y + 12.0));
+	let drag = session
+		.app()
+		.ui
+		.input()
+		.drag_out()
+		.expect("vertical file drag");
+	assert_eq!(drag.data.files, [path]);
+	assert_eq!(drag.allowed, stencil_ui::DragOps::ALL);
+	run(&mut session, "drag-end none");
+	assert!(session.app().ui.input().drag_out().is_none());
+}
+
+#[test]
 fn file_previews_wait_for_a_click_unless_hover_is_enabled() {
 	let mut session = files("files-preview-click", 1280.0);
 	run(&mut session, "hover \".ft-row[data-name='readme.md']\"");

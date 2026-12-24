@@ -83,6 +83,7 @@ pub mod deck;
 pub mod disasm;
 pub mod dock;
 pub mod draft;
+mod drag_out;
 pub mod drain;
 mod edge_panel;
 pub mod explorer;
@@ -992,6 +993,7 @@ impl Tern {
 		picker::mount(&mut app);
 		complete::mount(&mut app);
 		crumbs::mount(&mut app);
+		drag_out::install(&mut app.ui);
 		panedrag::mount(&mut app);
 		theme_picker::mount(&mut app);
 		hud::mount(&mut app);

@@ -1,13 +1,13 @@
-//! A context menu is about the pressed agent, not the current tab.
+//! Agent sidebar gestures act on the pressed agent, not the current tab.
 
 use stencil_harness::{Session, Viewport};
 use tern::view::{Tern, picker};
 
-fn run(session: &mut Session<Tern>, line: &str) {
+fn run(session: &mut Session<Tern>, line: &str) -> Option<serde_json::Value> {
 	session
 		.control(line)
 		.0
-		.unwrap_or_else(|e| panic!("{line}: {e}"));
+		.unwrap_or_else(|e| panic!("{line}: {e}"))
 }
 
 fn desktop(menus: serde_json::Value) -> String {
@@ -87,6 +87,119 @@ fn new_workspace_picks_a_folder_before_starting_an_agent_in_the_current_session(
 	assert!(app.session.spans_hosts());
 	let heading = app.ui.query_all(".ws-ag-head span").unwrap()[0];
 	assert_eq!(app.ui.text_content(heading), "style");
+}
+
+#[test]
+fn background_agent_drag_cancels_without_switching_and_tiles_the_live_pane() {
+	let dir = tempfile::tempdir().expect("shots");
+	let shots = std::env::var_os("STYLE_AGENT_SHOTS").map(std::path::PathBuf::from);
+	let mut session = Session::<Tern>::new(Vec::new()).expect("a GPU and a boot");
+	let config = desktop(serde_json::json!({"agent":[["open"]]}));
+	for (width, dark) in [(1200.0, false), (1200.0, true), (980.0, true)] {
+		let theme = if dark { "dark" } else { "light" };
+		let viewport = Viewport { width, height: 750.0, scale: 1.0 };
+		session
+			.open("agent-drag", shots.as_deref().unwrap_or(dir.path()).to_owned(), viewport, dark, "")
+			.expect("tern boots");
+		for line in [
+			"ready",
+			"layout tiles",
+			r#"surface-play "goldens/fixtures/omp-chat.jsonl" until 2"#,
+			"wait 300",
+		] {
+			run(&mut session, line);
+		}
+		let app = session.app();
+		let agent = app.session.focus_id().expect("live agent");
+		let agent_root = app.stage.pane_root(agent).expect("mounted agent chat");
+		for line in ["tab new", "ready", &config, "wait 500"] {
+			run(&mut session, line);
+		}
+		let app = session.app();
+		let other = app.session.focus_id().expect("target pane");
+		let target_tab = app.session.tab().unwrap().id;
+		let count = app.session.panes.len();
+		assert_ne!(agent, other);
+		let child = format!(".ws-ag-row[data-agent-pane='{agent}'] .ws-ag-t");
+		let lift = |session: &mut Session<Tern>| {
+			let ui = &session.app().ui;
+			let label = ui.query_all(&child).unwrap()[0];
+			let at = ui.rect_now(label).raw().center();
+			run(session, &format!("down {} {}", at.x, at.y));
+			run(session, &format!("move {} {}", at.x - 2.0, at.y));
+			assert!(session.app().ui.input().drag_out().is_none());
+			run(session, &format!("move {} {}", at.x - 12.0, at.y));
+			let drag = session
+				.app()
+				.ui
+				.input()
+				.drag_out()
+				.expect("drag the agent row");
+			assert_eq!(drag.allowed, stencil_ui::DragOps::MOVE);
+			drag.data.text.clone().expect("outgoing pane payload")
+		};
+
+		lift(&mut session);
+		assert_eq!(session.app().session.focus_id(), Some(other));
+		run(&mut session, "drag-end none");
+		run(&mut session, "wait 350");
+		assert_eq!(session.app().session.focus_id(), Some(other), "cancel never navigates");
+		assert_ne!(session.app().session.tab_of(agent), session.app().session.tab_of(other));
+
+		run(&mut session, &format!("click {child:?}"));
+		run(&mut session, "wait 500");
+		assert_eq!(session.app().session.focus_id(), Some(agent));
+		let text = lift(&mut session);
+		let app = session.app();
+		let center = app
+			.ui
+			.rect_now(app.stage.pane_root(agent).unwrap())
+			.raw()
+			.center();
+		assert!(
+			session
+				.control(&format!("drop {} {} text {text:?} move", center.x, center.y))
+				.0
+				.is_err(),
+			"a pane refuses itself"
+		);
+		run(&mut session, "drag-end none");
+		session.app().session.focus(other);
+		session.app().render();
+		run(&mut session, "wait 500");
+
+		let text = lift(&mut session);
+		let app = session.app();
+		let target = app.stage.pane_root(other).expect("target view");
+		let rect = app.ui.rect_now(target).raw();
+		let drop = format!("drop {} {} text {text:?} move", rect.x + rect.w * 0.1, rect.center().y);
+		let held = run(&mut session, &format!("{drop} hold")).expect("native tile preview");
+		assert_eq!(held["op"], "move");
+		run(&mut session, "wait 350");
+		assert_eq!(session.app().session.focus_id(), Some(other));
+		assert_eq!(session.app().ui.query_all(".tn-drop.on").unwrap().len(), 1);
+		if shots.is_some() {
+			run(&mut session, &format!("shot agent-drag-{width}-{theme}-preview"));
+		}
+		run(&mut session, &drop);
+		run(&mut session, "drag-end move");
+		run(&mut session, "wait 500");
+		let app = session.app();
+		assert!(app.ui.input().drag_out().is_none());
+		assert!(app.ui.query_all(".tn-drop.on").unwrap().is_empty());
+		let s = &app.session;
+		assert_eq!(s.focus_id(), Some(agent), "the moved agent takes focus");
+		assert_eq!(s.panes.len(), count, "no pane was copied");
+		assert_eq!(s.tab().unwrap().id, target_tab);
+		assert_eq!(s.tab().unwrap().root.leaves(), [agent, other]);
+		assert_eq!(app.stage.pane_root(agent), Some(agent_root), "the same chat stayed mounted");
+		let agent_rect = app.ui.rect_now(agent_root).raw();
+		let other_rect = app.ui.rect_now(target).raw();
+		assert!(agent_rect.w > 0.0 && agent_rect.right() <= other_rect.x);
+		if shots.is_some() {
+			run(&mut session, &format!("shot agent-drag-{width}-{theme}-tiled"));
+		}
+	}
 }
 
 #[test]

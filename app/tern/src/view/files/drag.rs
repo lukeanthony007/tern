@@ -1,6 +1,6 @@
 //! Files' drag and drop.
 //!
-//! **Out.** A primary press on a row arms ([`arm`]); past [`THRESHOLD`] px
+//! **Out.** A primary press on a row arms ([`arm`]); past the shared threshold
 //! of travel the rows leave as a system drag carrying the selection when
 //! the pressed row is selected, else that row. A Files block's items leave
 //! the same way ([`arm_paths`]). A local root's drag carries
@@ -64,7 +64,7 @@ use std::path::{Path, PathBuf};
 use stencil_files::{model::NodeIx, ops::Op, proto::rel_of};
 use stencil_kit::{
 	Selection,
-	drag::{self, Arm, AutoScroll, Axis},
+	drag::{self, AutoScroll},
 };
 use stencil_ui::{
 	Document, DragData, DragOps, DropOp, Event, EventKind, Modifiers, NodeId, PointerButton,
@@ -79,11 +79,9 @@ use crate::{
 	browse, filetree,
 	layout::{Dir, Place},
 	session::hosts::{self, HostId},
-	view::panedrag,
+	view::{drag_out, panedrag},
 };
 
-/// Pointer travel (px) before a press on a row becomes a drag.
-const THRESHOLD: f32 = 4.0;
 /// How long a drag rests on a closed folder before it opens (ms).
 const SPRING_MS: f64 = 600.0;
 /// The band (the sheet's px: a row) at the body's top and bottom edges that
@@ -107,23 +105,9 @@ pub struct DragSession {
 /// shows what it carries.
 pub type Restore = Box<dyn FnOnce(&mut Tern)>;
 
-/// An armed press on a row or a Files block's item.
-struct Press {
-	/// Where it started.
-	arm:     Arm,
-	/// The pressed files' host.
-	host:    HostId,
-	/// What a drag would carry.
-	paths:   Vec<PathBuf>,
-	/// Runs as the drag starts.
-	restore: Option<Restore>,
-}
-
 /// The drag's view state (on [`super::TreeView::drag`]).
 #[derive(Default)]
 pub struct DragState {
-	/// An armed press.
-	press:       Option<Press>,
 	/// The drag out of the tree in progress.
 	pub session: Option<DragSession>,
 	/// Whether a drop target (a row or the body) currently wears `.drop`.
@@ -348,17 +332,9 @@ fn reorder_at(app: &Tern, i: usize, y: f32) -> Option<Reorder> {
 	Some(Reorder { dir, moving, anchor: r.node, after })
 }
 
-/// Mounts the document-level listeners of a drag out of the tree or a Files
-/// block: the travel that starts it, the release that disarms it, its end.
+/// Releases the files carried out of the tree or a Files block.
 pub fn install(app: &mut Tern) {
 	let body = app.ui.body();
-	app.ui.on(body, EventKind::PointerMove, |doc, ev| {
-		let pt = Vec2::new(ev.x, ev.y);
-		crate::view::defer_tracked(doc, move |app| pointermove(app, pt));
-	});
-	app.ui.on(body, EventKind::PointerUp, |doc, _| {
-		crate::view::defer_tracked(doc, |app| app.tree.drag.press = None);
-	});
 	app.ui
 		.on(body, EventKind::DragEnd, |doc, _| crate::view::defer(doc, end));
 }
@@ -403,7 +379,7 @@ pub fn arm(app: &mut Tern, row: usize, button: PointerButton, mods: Modifiers, x
 }
 
 /// Arms a drag of `paths` on `host` from a primary press at `at` (window
-/// px); past [`THRESHOLD`] px of travel it starts, running `restore` first.
+/// px). A drag that crosses the threshold runs `restore` first.
 pub fn arm_paths(
 	app: &mut Tern,
 	host: HostId,
@@ -414,8 +390,7 @@ pub fn arm_paths(
 	if paths.is_empty() {
 		return;
 	}
-	app.tree.drag.press =
-		Some(Press { arm: Arm::new(at, THRESHOLD, Axis::Both), host, paths, restore });
+	drag_out::arm(&mut app.ui, at, drag_out::Source::Files(DragSession { host, paths }, restore));
 }
 
 /// Puts back the tree's multi-selection `sel` that a press on one of its
@@ -434,17 +409,9 @@ fn reselect(app: &mut Tern, mut sel: Selection<NodeIx>, key: &filetree::RootKey,
 	}
 }
 
-/// Past the threshold, an armed press starts the system drag.
-fn pointermove(app: &mut Tern, pt: Vec2) {
-	let Some(press) = &mut app.tree.drag.press else {
-		return;
-	};
-	if !press.arm.advance(pt) {
-		return;
-	}
-	let Some(Press { host, paths, restore, .. }) = app.tree.drag.press.take() else {
-		return;
-	};
+/// Starts the tree or Files block's system drag.
+pub(in crate::view) fn start(app: &mut Tern, session: DragSession, restore: Option<Restore>) {
+	let DragSession { host, paths } = session;
 	// The press selected its row alone; the drag carries (and shows) the
 	// selection it was part of.
 	if let Some(restore) = restore {
@@ -476,7 +443,6 @@ fn pointermove(app: &mut Tern, pt: Vec2) {
 /// The drag out ended (dropped, refused or canceled).
 fn end(app: &mut Tern) {
 	let d = &mut app.tree.drag;
-	d.press = None;
 	d.session = None;
 	d.over = false;
 	clear_hover(app);
