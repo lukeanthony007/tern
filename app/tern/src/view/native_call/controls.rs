@@ -114,7 +114,7 @@ impl Call {
 		let error = s["error"].as_str().unwrap_or_default();
 		doc.set_text(n.phase, status);
 		doc.set_attr(n.activity, "hidden", !self.presenting && !self.drawing);
-		doc.set_text(n.summary, status);
+		doc.set_text(n.activity, status);
 		doc.toggle_class(n.mic, "hearing", phase == "hearing");
 		doc.set_text(n.error, error);
 		doc.set_attr(n.error, "hidden", error.is_empty());
@@ -156,7 +156,6 @@ impl Call {
 			<div class="tn-call-mini" role="group" aria-label="Active call">
 				<button class="tn-call-return" aria-label="Return to call" on:click={Action::Return}>
 					<i:phone/><span class="tn-call-status">{status}</span>
-					<span class="tn-call-receipt"><i:check/>"Sent"</span>
 					if video.is_some() { <i:{if camera { Icon::Video } else { Icon::Monitor }}/> }
 				</button>
 				<button title={mute} class:muted={muted} on:click={Command("mute")}><i:mic/></button>

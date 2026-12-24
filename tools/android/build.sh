@@ -4,7 +4,7 @@
 #   tools/android/build.sh [--release | --profile NAME] [--debuggable] [--style]
 #                          [--target TRIPLE] [-- CARGO_ARGS...]
 #
-# --style installs the Style fork alongside a store-signed Tern without
+# --style installs Workspace alongside a store-signed Tern without
 # replacing its pairing or using the store app's content providers.
 # --target picks the ABI: aarch64-linux-android (the default; phones and the
 # Apple Silicon emulator, lib/arm64-v8a) or x86_64-linux-android (Chromebooks
@@ -317,7 +317,7 @@ else
 	push_blocks=(-e '/^ *<!-- @PUSH_BEGIN@ -->$/,/^ *<!-- @PUSH_END@ -->$/d')
 fi
 if $style; then
-	push_blocks+=(-e 's/so\.stencil\.tern/dev.luke.style.tern/g' -e 's/android:label="Tern"/android:label="Style Tern"/')
+	push_blocks+=(-e 's/so\.stencil\.tern/dev.luke.style.tern/g' -e 's/android:label="Tern"/android:label="Workspace"/')
 fi
 sed -e "s/@VERSION@/$version/g" -e "s/@VERSION_CODE@/$code/g" "${push_blocks[@]}" \
 	tools/android/AndroidManifest.xml >"$work/AndroidManifest.xml"

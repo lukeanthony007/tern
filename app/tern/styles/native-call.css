@@ -119,45 +119,35 @@
 			transition-duration: 100ms;
 		}
 	}
-	.tn-call-receipt { display: none; }
+	.tn-call-pulse { display: none; }
 	&.sent {
-		.tn-call-status, .tn-call-face :is(.tn-call-mark, .tn-call-wave) { display: none; }
-		.tn-call-receipt {
-			display: flex;
-			align-items: center;
-			gap: 4px;
-			color: var(--ok-ink);
-			animation: tn-call-sent 0.32s spring(320ms, 0.08) both;
-		}
-		.tn-call-face .tn-call-receipt {
+		.tn-call-status { color: var(--accent-ink); }
+		.tn-call-pulse {
+			display: block;
 			position: absolute;
 			inset: 0;
-			justify-content: center;
-			flex-direction: column;
-			.ico { width: 36px; height: 36px; }
-			&::before {
-				content: '';
-				position: absolute;
-				inset: 0;
-				border: 2px solid var(--ok);
-				border-radius: 50%;
-				animation: tn-call-pulse 0.55s var(--out) both;
-			}
+			pointer-events: none;
+			border-radius: 50%;
+			background: conic-gradient(var(--accent), var(--a1), var(--live), var(--accent));
+			mask-image: radial-gradient(closest-side, transparent 95%, var(--t1) 99%);
+			animation: tn-call-pulse 0.72s var(--ease) both;
 		}
 	}
 	.tn-call-name { font: 550 20px/26px var(--sans); }
 	.tn-call-phase, .tn-call-time { color: var(--t2); }
-	/* The caller's voice pools under the controls. Neither the light nor a
-	   pause changes the space available to the avatar, camera or canvas. */
+	/* A soft pool under the moving crests. Neither draws over the controls
+	   or changes the space available to the avatar, camera or canvas. */
 	.tn-call-mic {
 		position: absolute;
 		inset: auto 0 0;
-		height: 112px;
+		height: 148px;
 		max-height: 30%;
 		pointer-events: none;
+		color: var(--accent);
 		background:
-			radial-gradient(42% 36% at 50% 100%, var(--data-4), transparent),
-			radial-gradient(65% 100% at 50% 110%, var(--accent), transparent);
+			radial-gradient(30% 66% at 50% 110%, var(--accent), transparent),
+			radial-gradient(36% 86% at 32% 118%, var(--a1), transparent),
+			radial-gradient(36% 86% at 68% 118%, var(--live), transparent);
 		opacity: 0;
 		transition: opacity 340ms spring(340ms, 0);
 		&.hearing {
@@ -298,19 +288,15 @@
 	from { transform: rotate(0deg); }
 	to { transform: rotate(360deg); }
 }
-@keyframes tn-call-sent {
-	from { opacity: 0; transform: translateY(8px); }
-	to { opacity: 1; transform: translateY(0); }
-}
 @keyframes tn-call-pulse {
-	from { transform: scale(1); opacity: 0.85; }
-	to { transform: scale(1.42); opacity: 0; }
+	from { transform: scale(1); opacity: 1; }
+	to { transform: scale(1.32); opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
 	.tn-call {
 		.tn-call-mic.hearing { opacity: 0.5; }
-		.tn-call-face.connected::before, &.sent .tn-call-face .tn-call-receipt::before { display: none; }
-		.tn-call-face.thinking::after, &.sent .tn-call-receipt { animation: none; }
+		.tn-call-face.connected::before { display: none; }
+		.tn-call-face.thinking::after, &.sent .tn-call-pulse { animation: none; }
 		.tn-call-face .tn-call-wave { --voice: 0; }
 	}
 }

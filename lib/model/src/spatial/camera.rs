@@ -37,6 +37,8 @@ const MIN_RELATIVE_RADIUS: f64 = 1e-5;
 const ASPECT_RANGE: (f32, f32) = (1e-3, 1e3);
 /// Smallest pick radius around a point's projected center, CSS px.
 const PICK_RADIUS: f32 = 5.0;
+/// A finger gets a 44 CSS px target even when the star is only a few pixels.
+const TOUCH_PICK_RADIUS: f32 = 22.0;
 /// A star sprite's radius over its world radius (`vs_star`).
 const STAR_SPRITE: f32 = 3.0;
 /// A star sprite's narrowest and widest diameter, CSS px (`vs_star`).
@@ -203,6 +205,29 @@ impl Camera {
 		at: Vec2,
 		size: Vec2,
 	) -> Option<usize> {
+		self.pick_with_radius(points, ids, at, size, PICK_RADIUS)
+	}
+
+	/// Finger-sized picking, preferring the nearest star center rather than
+	/// whichever overlapping star happens to be nearest the eye.
+	pub(super) fn pick_touch(
+		&self,
+		points: &[Point],
+		ids: &[Option<String>],
+		at: Vec2,
+		size: Vec2,
+	) -> Option<usize> {
+		self.pick_with_radius(points, ids, at, size, TOUCH_PICK_RADIUS)
+	}
+
+	fn pick_with_radius(
+		&self,
+		points: &[Point],
+		ids: &[Option<String>],
+		at: Vec2,
+		size: Vec2,
+		radius: f32,
+	) -> Option<usize> {
 		let tan = tan_half_height(size)?;
 		if !(at.is_finite() && (0.0..=size.x).contains(&at.x) && (0.0..=size.y).contains(&at.y)) {
 			return None;
@@ -250,16 +275,18 @@ impl Camera {
 			let hit = match p.material {
 				Material::Solid => surface(p).map(|t| (false, t, t)).or_else(|| {
 					let skin = depth - p.radius;
-					(off <= PICK_RADIUS && shown(skin)).then_some((true, off, skin))
+					(off <= radius && shown(skin)).then_some((true, off, skin))
 				}),
 				Material::Star { .. } if p.color.a() > 0 && shown(depth) => {
 					let sprite = (2.0 * STAR_SPRITE * p.radius * scale / depth)
 						.clamp(STAR_DIAMETER.0, STAR_DIAMETER.1);
 					let body = STAR_BODY * sprite * 0.5;
-					if off <= body {
+					if radius > PICK_RADIUS {
+						(off <= body.max(radius)).then_some((false, off, depth))
+					} else if off <= body {
 						Some((false, depth, depth))
 					} else {
-						(off <= PICK_RADIUS).then_some((true, off, depth))
+						(off <= radius).then_some((true, off, depth))
 					}
 				},
 				Material::Star { .. } => None,
@@ -364,6 +391,21 @@ impl Camera {
 		// Many small turns would let rounding drift the rotation away from a pure
 		// one.
 		self.rotation = (self.rotation * turn).normalize();
+	}
+
+	/// Turn the scene clockwise about a gesture's anchor in the target plane.
+	pub(super) fn rotate(&mut self, degrees: f32, at: Vec2, size: Vec2) {
+		let Some(per_px) = self.per_px(size) else {
+			return;
+		};
+		if !(degrees.is_finite() && at.is_finite()) {
+			return;
+		}
+		let off = at - size * 0.5;
+		let local = Vec3::new(off.x, -off.y, 0.0) * per_px;
+		let before = self.rotation * local;
+		self.rotation = (self.rotation * Quat::from_rotation_z(degrees.to_radians())).normalize();
+		self.target += before - self.rotation * local;
 	}
 
 	/// Pans by a pointer drag of `delta` CSS px in a viewport `size` CSS px:

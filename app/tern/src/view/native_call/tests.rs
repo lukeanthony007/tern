@@ -315,20 +315,31 @@ fn feedback(session: &mut Session<Tern>) {
 	assert_eq!(glow(session), 0.0);
 	mic(session, "hearing", 0.28);
 	let soft = glow(session);
-	mic(session, "hearing", 0.85);
+	run(session, "shot mic-soft");
+	for level in [0.8, 0.45, 0.3, 0.65, 0.95, 0.85] {
+		event(session, json!({"type":"state","phase":"hearing","level":level}));
+		run(session, "wait 90");
+	}
 	assert!(soft > 0.0 && glow(session) > soft);
 	run(session, "shot mic");
 	mic(session, "writing", 0.85);
 	assert_eq!(glow(session), 0.0);
 	assert_eq!(label(session), "Transcribing");
-	assert_eq!(height(session, ".tn-call-face .tn-call-receipt"), 0.0);
+	let mark = height(session, ".tn-call-mark");
+	assert!(mark > 0.0);
+	assert_eq!(height(session, ".tn-call-pulse"), 0.0);
 	run(session, "freeze-anims");
 	event(session, json!({"type":"sent"}));
 	state(session, "working");
 	shot(session, "sent", 240);
-	assert!(height(session, ".tn-call-face .tn-call-receipt") > 0.0);
+	assert!(height(session, ".tn-call-pulse") > mark);
+	assert_eq!(height(session, ".tn-call-mark"), mark);
+	let app = session.app();
+	let face = app.call.as_ref().unwrap().nodes.face;
+	assert!(app.ui.text_content(face).is_empty());
+	assert_eq!(app.ui.query_all(".tn-call-face .ico").unwrap().len(), 1);
 	run(session, "wait 900");
-	assert_eq!(height(session, ".tn-call-face .tn-call-receipt"), 0.0);
+	assert_eq!(height(session, ".tn-call-pulse"), 0.0);
 	assert_eq!(label(session), "Thinking");
 	run(session, "shot thinking");
 
