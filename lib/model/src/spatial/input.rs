@@ -1,6 +1,8 @@
 //! Pointer capture owns a drag from press to release. Picking uses
 //! pane-local pixels, never the window origin or the device scale.
 
+use stencil_ui::PointerType;
+
 use super::*;
 
 /// Typed notifications sent up through the document. Moves commit on release.
@@ -39,6 +41,8 @@ pub(super) struct Drag {
 	moved:   bool,
 	toggle:  bool,
 	buttons: u8,
+	pointer: u32,
+	clicks:  u32,
 }
 
 /// Held movement keys belong to the focused viewport, not the panel worker.
@@ -133,13 +137,19 @@ impl Viewport {
 			.collect()
 	}
 
-	fn pick(&self, at: Vec2, size: Vec2) -> Option<usize> {
+	fn pick(&self, at: Vec2, size: Vec2, touch: bool) -> Option<usize> {
 		if self.scene.ids.is_empty() {
 			return None;
 		}
-		self
-			.camera
-			.pick(&self.scene.points, &self.scene.ids, at, size)
+		if touch {
+			self
+				.camera
+				.pick_touch(&self.scene.points, &self.scene.ids, at, size)
+		} else {
+			self
+				.camera
+				.pick(&self.scene.points, &self.scene.ids, at, size)
+		}
 	}
 
 	fn hover(&mut self, hit: Option<usize>) -> Option<Interaction> {
@@ -224,6 +234,7 @@ impl Viewport {
 
 	fn handle(&mut self, ev: &Event, at: Vec2, size: Vec2, reduced: bool) -> Option<Interaction> {
 		use EventKind as E;
+		let touch = ev.pointer.kind == PointerType::Touch;
 		let mut pan = Vec2::ZERO;
 		let mut zoom = 1.0;
 		let mut orbit = false;
@@ -245,8 +256,10 @@ impl Viewport {
 					Gesture::Zoom
 				} else if ev.button == PointerButton::Secondary || ev.mods.shift {
 					Gesture::Orbit
-				} else if let Some(i) = self.pick(at, size) {
+				} else if let Some(i) = self.pick(at, size, touch) {
 					Gesture::Marker(i, self.scene.points[i].position)
+				} else if touch && self.scene.constellation.is_some() {
+					Gesture::Orbit
 				} else {
 					Gesture::Pan
 				};
@@ -260,14 +273,17 @@ impl Viewport {
 					moved: false,
 					toggle: ev.mods.primary || ev.mods.secondary,
 					buttons: button_mask(ev.button),
+					pointer: ev.pointer.id,
+					clicks: ev.clicks,
 				});
 				return None;
 			},
 			E::PointerMove => {
 				let Some(drag) = self.drag.as_mut() else {
-					return self.hover(self.pick(at, size));
+					return self.hover(self.pick(at, size, touch));
 				};
-				if !drag.moved && (at - drag.start).length() < 3.0 {
+				let slop = if touch { 8.0 } else { 3.0 };
+				if !drag.moved && (at - drag.start).length() < slop {
 					return None;
 				}
 				if let Some(k) = &mut self.kinetics {
@@ -279,7 +295,9 @@ impl Viewport {
 				self.flight = None;
 				if self.scene.constellation.is_some() && drag.marker().is_none() {
 					let mut buttons = drag.buttons;
-					if matches!(drag.gesture, Gesture::Orbit) && ev.mods.shift {
+					if touch {
+						buttons = TURN;
+					} else if matches!(drag.gesture, Gesture::Orbit) && ev.mods.shift {
 						buttons = (buttons & !PAN) | TURN;
 					}
 					if buttons & PAN != 0 || !self.target.as_ref().is_some_and(|t| t.track) {
@@ -288,6 +306,7 @@ impl Viewport {
 					self.moved = true;
 					let flying = self.pilot.active();
 					let camera = if !flying
+						&& !touch
 						&& !reduced
 						&& self.scene.motion.is_none()
 						&& let Some(k) = &mut self.kinetics
@@ -334,6 +353,11 @@ impl Viewport {
 					return None;
 				}
 				let drag = self.drag.take()?;
+				// The first tap already started moving the star toward the center.
+				// Keep its selection for DblClick, even if it left the fingertip.
+				if touch && drag.clicks == 2 && !drag.moved && self.scene.constellation.is_some() {
+					return None;
+				}
 				match drag.gesture {
 					Gesture::Marker(i, origin) if drag.moved => {
 						if let (Some(k), Some(m)) = (&mut self.kinetics, self.scene.motion) {
@@ -362,8 +386,21 @@ impl Viewport {
 							self.scene.points[i].position,
 						));
 					},
-					Gesture::Marker(i, _) => return self.select(Some(i), drag.toggle),
+					Gesture::Marker(i, _) => {
+						let action = self.select(Some(i), drag.toggle);
+						if touch && self.scene.constellation.is_some() && !drag.toggle {
+							let target = travel::Target {
+								indices: vec![i],
+								padding: 1.0,
+								follow:  true,
+								track:   true,
+							};
+							self.direct(travel::Command::Frame(target, 320.0), ev.time, reduced);
+						}
+						return action;
+					},
 					Gesture::Pan if !drag.moved => return self.select(None, false),
+					Gesture::Orbit if touch && !drag.moved => return self.select(None, false),
 					_ => {
 						if drag.moved
 							&& !reduced
@@ -384,7 +421,7 @@ impl Viewport {
 						if drag.moved && self.scene.constellation.is_some() {
 							return self.hover(None);
 						}
-						return self.hover(self.pick(at, size));
+						return self.hover(self.pick(at, size, touch));
 					},
 				}
 			},
@@ -424,6 +461,27 @@ impl Viewport {
 					k.interrupt();
 				}
 			},
+			E::Magnify | E::Rotate if self.scene.constellation.is_some() => {
+				// The stock touch arena cancels the first press before Began.
+				// Never ease these samples or let a completed pinch replay a
+				// pending mouse destination, marker throw or camera coast.
+				if let Some(k) = &mut self.kinetics {
+					k.interrupt();
+				}
+				if matches!(ev.phase, ScrollPhase::Ended | ScrollPhase::Canceled) {
+					return None;
+				}
+				self.flight = None;
+				self.target = None;
+				if ev.kind == E::Magnify && ev.scale != 1.0 {
+					self.camera.zoom(ev.scale, at, size);
+					self.moved = true;
+				} else if ev.kind == E::Rotate && ev.rotation != 0.0 {
+					self.camera.rotate(ev.rotation, at, size);
+					self.moved = true;
+				}
+				return self.hover(None);
+			},
 			E::Magnify => {
 				if self.scene.motion.is_some()
 					&& let Some(k) = &mut self.kinetics
@@ -436,7 +494,14 @@ impl Viewport {
 				if let Some(k) = &mut self.kinetics {
 					k.interrupt();
 				}
-				if let Some(i) = self.pick(at, size) {
+				if touch && self.scene.constellation.is_some() {
+					if self.selected.is_empty() {
+						self.direct(travel::Command::Home(320.0), ev.time, reduced);
+						return Some(Interaction::Home);
+					}
+					return Some(self.frame(None, ev.time, reduced));
+				}
+				if let Some(i) = self.pick(at, size, touch) {
 					if self.scene.constellation.is_some() {
 						let id = self.scene.ids[i].clone();
 						return Some(Interaction::Refocus(id.clone(), id.into_iter().collect()));
@@ -670,6 +735,13 @@ impl Viewport {
 				return;
 			}
 		}
+		if matches!(
+			ev.kind,
+			E::PointerDown | E::PointerMove | E::PointerUp | E::PointerCancel | E::LostPointerCapture
+		) && v.drag.is_some_and(|drag| drag.pointer != ev.pointer.id)
+		{
+			return;
+		}
 		if !capture && v.scene.pass_keys && ev.kind == E::KeyDown {
 			return;
 		}
@@ -692,7 +764,8 @@ impl Viewport {
 			E::PointerMove | E::PointerLeave if capture || !v.scene.ids.is_empty() => {},
 			E::PointerUp | E::PointerCancel | E::LostPointerCapture if capture => {},
 			E::Wheel if !ev.mods.primary && ev.delta.y != 0.0 => {},
-			E::Magnify if ev.phase != ScrollPhase::None => {},
+			E::Magnify if ev.phase != ScrollPhase::None || v.scene.constellation.is_some() => {},
+			E::Rotate if v.scene.constellation.is_some() => {},
 			E::DblClick if ev.button == PointerButton::Primary => {},
 			E::SmartMagnify => {},
 			E::KeyDown if !ev.mods.primary && !ev.mods.secondary && !ev.mods.alt => {
@@ -761,6 +834,7 @@ impl Viewport {
 #[cfg(test)]
 mod tests {
 	mod capture;
+	mod touch;
 
 	use stencil_ui::{InputEvent, Modifiers, Pointer, Tag, css::Property};
 

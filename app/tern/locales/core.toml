@@ -180,6 +180,9 @@ vi = "Thẻ mới"
 zh-Hans = "新建标签页"
 zh-Hant = "新增分頁"
 
+[core.commands.open_graph]
+en = "Open Graph"
+
 [core.commands.new_window]
 en = "New window"
 ar = "نافذة جديدة"
@@ -12692,6 +12695,9 @@ ur = "سائز بدلیں|تقسیم|چھوٹا|چھوٹا کریں|تقسیم �
 vi = "đổi cỡ|chia|nhỏ hơn|thanh chia"
 zh-Hans = "调整大小|拆分|更小|分隔线"
 zh-Hant = "調整大小|拆分|更小|縮小|分隔線"
+
+[core.command_keywords.open_graph]
+en = "graph|Animus|map"
 
 [core.command_keywords.new_workplane]
 en = "agents|canvas|dispatch|plane"

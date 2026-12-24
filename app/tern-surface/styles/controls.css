@@ -4,6 +4,23 @@
    tabular numbers, hairlines, color only where it means something. Loaded after input.css, so
    the overlay metrics here sit over its base card; omp's role rules come later and win. */
 
+@scope (:root:is(.tn-phone, .tn-touch)) {
+	:scope .sf-layer-tools {
+		max-height: 75%;
+		overflow-y: auto;
+	}
+	:scope :is(.sf-layer-summary, .sf-layer-inspector) {
+		max-height: 65%;
+		overflow-y: auto;
+	}
+	:scope :is(.sf-layer-tools, .sf-layer-summary, .sf-layer-inspector) .sf-button[data-size='sm'] {
+		min-width: var(--tp-ctl, 44px);
+		height: var(--tp-ctl, 44px);
+		padding: 0 10px;
+		font: 500 14px/20px var(--sans);
+	}
+}
+
 /* ---------- button (kinds/button.rs): md 28px for bars, heads and forms; sm 22px inline */
 @scope (.sf-region, .sf-button, .sf-col, .sf-row, .sf-card, .sf-section, .sf-rule, .sf-badge, .sf-kbd, .sf-icon, .sf-stats, .sf-spinner, .sf-shimmer, .sf-elapsed, .sf-progress, .sf-rate, .sf-status, .sf-seg, .sf-toast, .sf-overlay, .sf-picker, .sf-prefs, .sf-chart, .sf-meter, .sf-effort, .sf-tool, .sf-checklist, .sf-agent, .sf-block) {
 	.sf-layer-stage {
@@ -54,6 +71,7 @@
 	.sf-spatial {
 		position: relative;
 		overflow: hidden;
+		touch-action: pinch-zoom;
 	}
 	.spatial-anchor,
 	.spatial-label {

@@ -358,11 +358,21 @@ impl Viewport {
 			doc.update_painted::<Self, _>(el, |v| {
 				v.kinetics =
 					(scene.motion.is_some() || scene.constellation.is_some()).then(Box::default);
+				// A paired host can repaint the selection while the next finger
+				// is down. Only keep a grab if its indices still name the same
+				// stars.
+				if v.drag.is_some()
+					&& (command.is_some()
+						|| v.scene.constellation.is_none()
+						|| scene.constellation.is_none()
+						|| v.scene.ids != scene.ids)
+				{
+					v.drag = None;
+				}
 				v.scene = scene;
 				v.layout = layout;
 				v.model = model;
 				v.look = Arc::default();
-				v.drag = None;
 				if v.scene.pass_keys || v.scene.constellation.is_none() {
 					v.pilot = Default::default();
 				}
@@ -438,6 +448,9 @@ impl Viewport {
 			doc.mark_paint(el);
 		});
 		doc.set_attr(el, "tabindex", "0");
+		// Advertise a native drag control so hosts deliver every contact to
+		// the stock arena instead of preempting its pinch and rotation.
+		doc.set_attr(el, "data-gesture-drag", "both");
 		use EventKind as E;
 		for kind in [
 			E::PointerDown,
@@ -450,6 +463,7 @@ impl Viewport {
 			E::SmartMagnify,
 			E::Wheel,
 			E::Magnify,
+			E::Rotate,
 			E::KeyDown,
 			E::KeyUp,
 			E::FocusOut,

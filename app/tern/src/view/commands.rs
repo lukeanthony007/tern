@@ -275,6 +275,13 @@ pub enum Command {
 	/// host ([`super::canvas`]).
 	#[key(label = "core.commands.new_canvas_block", icon = Icon::Sketch)]
 	NewCanvasBlock,
+	/// Open the current host's Animus graph in a tab of its own.
+	#[key(
+		label = "core.commands.open_graph",
+		icon = Icon::Diagram,
+		keywords = "core.command_keywords.open_graph",
+	)]
+	OpenGraph,
 	/// Open a Workplane, a plane of agents, in a tab of its own
 	/// ([`super::workplane`]).
 	#[key(
@@ -2119,6 +2126,10 @@ impl Command {
 				super::canvas::open(app);
 				return;
 			},
+			Self::OpenGraph => {
+				open_graph(app);
+				return;
+			},
 			Self::NewWorkplane => {
 				// A key or a plugin runs it unlisted: only where it's offered.
 				if cfg!(workplane) {
@@ -3038,6 +3049,26 @@ impl Command {
 		}
 		app.render();
 	}
+}
+
+/// Launches the graph through the current host's shell, keeping its working
+/// pane and the caller's preferred block placement intact.
+fn open_graph(app: &mut Tern) {
+	let command = if super::phone::client(app) {
+		"style animus map --viewer phone"
+	} else {
+		"style animus map --viewer desktop"
+	};
+	palette::close(app);
+	let s = &mut app.session;
+	let landing = s.nav.landing;
+	s.nav.landing = crate::session::Landing::Tab;
+	s.new_tab_with(crate::session::Launch {
+		command: Some(command.to_owned()),
+		..crate::session::Launch::default()
+	});
+	s.nav.landing = landing;
+	app.render();
 }
 
 /// Takes a framed screenshot of the window ([`super::screenshot`]).
