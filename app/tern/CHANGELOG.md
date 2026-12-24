@@ -75,6 +75,7 @@ versions (`src/changelog.rs`).
 
 #### omp & agent chats
 
+- The context meter could still show above omp's composer with Settings › Agents › Context line off.
 - Typing into a sleeping omp chat could open the text in the draft editor once it woke instead of putting it back in the chat's composer
 - New Codex, Claude Code and other agent chats showed omp's logo instead of the agent's on the Reader welcome screen
 - With Settings › Appearance › Agents tray off, agent cards and their status dots could keep showing and holding the keyboard while another device kept the tray on

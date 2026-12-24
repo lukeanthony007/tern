@@ -59,6 +59,87 @@ fn open_draft(name: &str) -> Session<Tern> {
 }
 
 #[test]
+fn context_line_off_removes_its_layout_and_hit_target_in_every_chat_style() {
+	use stencil_ui::css::{Keyword, Property};
+
+	let dir = tempfile::tempdir().expect("fixtures and shots");
+	let path = checkout::crate_dir().join("goldens/fixtures/omp-composer-draft-edit.jsonl");
+	let play = format!("surface-play {:?} until 1", path.display().to_string());
+	let selector = ".sf-meter[data-role='omp.composer.context']";
+	for (width, height, dark, suffix) in [
+		(1280.0, 800.0, false, "-light"),
+		(1280.0, 800.0, true, "-dark"),
+		(390.0, 844.0, false, "-narrow-light"),
+		(390.0, 844.0, true, "-narrow-dark"),
+		(760.0, 980.0, true, "-summon"),
+	] {
+		let mut session = Session::<Tern>::new(Vec::new()).expect("headless Tern");
+		session
+			.open(
+				"context-line",
+				dir.path().to_path_buf(),
+				Viewport { width, height, scale: 1.0 },
+				dark,
+				suffix,
+			)
+			.expect("tern boots");
+		run(&mut session, "ready");
+		if suffix == "-summon" {
+			run(&mut session, "quick summon");
+		}
+		run(&mut session, &play);
+		for chat in tern_surface::Chat::ALL {
+			{
+				let app = session.app();
+				app.session.settings.surface_chat = chat;
+				app.session.settings.context_bar = true;
+				app.render();
+			}
+			run(&mut session, "wait 700");
+			let at = {
+				let ui = &session.app().ui;
+				let meter = ui.query_all(selector).unwrap()[0];
+				let rect = ui.rect_now(meter).raw();
+				assert!(rect.w > 0.0 && rect.h > 0.0, "{chat:?}{suffix}: {rect:?}");
+				rect.center()
+			};
+			for enabled in [false, true] {
+				{
+					let app = session.app();
+					app.session.settings.context_bar = enabled;
+					app.render();
+				}
+				run(&mut session, "wait 300");
+				let ui = &session.app().ui;
+				let meter = ui.query_all(selector).unwrap()[0];
+				let rect = ui.rect_now(meter).raw();
+				if suffix == "-summon" && chat == tern_surface::Chat::Reader && !enabled {
+					let draft = ui.query_all("[data-role='omp.composer.line']").unwrap()[0];
+					assert!(ui.rect_now(draft).raw().x < at.x, "draft takes the ring's place");
+				}
+				let hit = ui
+					.hit_test(at.x, at.y)
+					.is_some_and(|hit| ui.inclusive_ancestors(hit).any(|el| el == meter));
+				assert_eq!(hit, enabled, "{chat:?}{suffix}: context hit target");
+				assert_eq!(
+					ui.node(meter)
+						.style()
+						.computed
+						.is(Property::Display, Keyword::None),
+					!enabled,
+					"{chat:?}{suffix}: context display"
+				);
+				if enabled {
+					assert!(rect.w > 0.0 && rect.h > 0.0, "{chat:?}{suffix}: {rect:?}");
+				} else {
+					assert_eq!((rect.w, rect.h), (0.0, 0.0), "{chat:?}{suffix}: no layout");
+				}
+			}
+		}
+	}
+}
+
+#[test]
 fn ctrl_g_edits_the_draft_and_esc_puts_it_back() {
 	let mut session = open_draft("draft-editor");
 	assert_eq!(state(&mut session)["draft"], Value::Null, "no editor before ⌃G");
