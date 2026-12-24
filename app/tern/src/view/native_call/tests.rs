@@ -28,7 +28,14 @@ fn whiteboard(app: &mut Tern, pane: u64, body: &str) {
 	};
 	let answer = match lua::run(app, &call) {
 		Outcome::Now(answer) => answer,
-		Outcome::Wait(_) => panic!("in-call whiteboard reads and edits are synchronous"),
+		// Lua may yield at a slice boundary while a theme change restyles
+		// the board, even though read and edit don't await anything.
+		Outcome::Wait(mut pending) => loop {
+			if let Some(answer) = pending.step(app, web_time::Instant::now()) {
+				break answer;
+			}
+			app.poll();
+		},
 	};
 	assert!(!answer.error, "{}", answer.text);
 }
@@ -85,25 +92,52 @@ fn edit_in_call(session: &mut Session<Tern>, pane: u64) {
 	assert!(!session.app().call.as_ref().unwrap().drawing, "hand-hidden board stays put");
 }
 
-fn illustrate(session: &mut Session<Tern>) {
+fn illustrate(
+	session: &mut Session<Tern>,
+	pane: u64,
+	dark: bool,
+	commands: &flume::Receiver<serde_json::Value>,
+) {
 	use stencil_canvas::model::Kind;
+
+	use crate::settings::ThemePref;
+	let initial = session.app().session.settings.theme;
 	let mut previous = None;
-	for (name, detail) in [
-		("preview", ""),
-		("complete", "<path d='M35 60 L55 80 L90 35' fill='none' stroke='white' stroke-width='9'/>"),
-	] {
-		let svg = format!(
-			"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' \
-			 height='120'><circle cx='60' cy='60' r='56' fill='teal'/>{detail}</svg>"
-		);
-		super::receive(
-			session.app(),
-			Message::Event(json!({
-				"type":"scene","open":true,"scene":{"revision":u8::from(previous.is_some()),"items":[
-					{"id":"picture","kind":"svg","source":svg,"x":0,"y":0,"w":180,"h":180}
-				]}
-			})),
-		);
+	let check = "<path d='M32 60 L52 80 L88 40' fill='none' stroke='var(--fg)' stroke-width='9'/>";
+	for (name, detail, on_dark) in
+		[("preview", Some(""), dark), ("complete", Some(check), dark), ("switched", None, !dark)]
+	{
+		if let Some(detail) = detail {
+			let svg = format!(
+				"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120' width='120' \
+				 height='120'><circle cx='60' cy='60' r='50' fill='none' stroke='currentColor' \
+				 stroke-width='8'/><circle cx='60' cy='110' r='6' fill='#008080'/>{detail}</svg>"
+			);
+			super::receive(
+				session.app(),
+				Message::Event(json!({
+					"type":"scene","open":true,"scene":{"revision":u8::from(previous.is_some()),"items":[
+						{"id":"picture","kind":"svg","source":svg,"x":0,"y":0,"w":180,"h":180}
+					]}
+				})),
+			);
+		} else {
+			// No new scene or user turn: the existing image follows the window.
+			let app = session.app();
+			app.session.settings.theme = if on_dark {
+				ThemePref::Dark
+			} else {
+				ThemePref::Light
+			};
+			app.show_theme(false);
+			assert!(
+				commands
+					.try_iter()
+					.any(|m| m == json!({"type":"canvas.theme","dark":on_dark}))
+			);
+		}
+		#[cfg(native)]
+		whiteboard(session.app(), pane, &format!("assert(cx.whiteboard:read(p).dark == {on_dark})"));
 		let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
 		loop {
 			// Unlike a virtual wait, a paint services the SVG's GPU picture
@@ -127,12 +161,37 @@ fn illustrate(session: &mut Session<Tern>) {
 			if let Some((last, _)) = previous {
 				assert_eq!(id, last);
 			}
+			let bytes = &editor.doc().asset(asset).unwrap().bytes;
+			let image =
+				stencil_image::decode(stencil_image::Format::Png, bytes, stencil_image::Limits::NONE)
+					.unwrap();
+			let pixel = |x: u32, y: u32| image.pixel(x * image.width / 120, y * image.height / 120).0;
+			let contrast = |[r, g, b, a]: [u8; 4]| {
+				assert_eq!(a, 255);
+				assert!(
+					if on_dark {
+						r.min(g).min(b) > 150
+					} else {
+						r.max(g).max(b) < 120
+					},
+					"{name}: wrong ink {r},{g},{b} on dark={on_dark}"
+				);
+			};
+			contrast(pixel(60, 10));
+			if name != "preview" {
+				contrast(pixel(70, 60));
+			}
+			assert_eq!(pixel(60, 36)[3], 0, "no opaque page behind the drawing");
+			assert_eq!(pixel(60, 110), [0, 128, 128, 255], "literal fill stays put");
 			previous = Some((id, asset));
 			break;
 		}
 		run(session, "wait 450");
 		run(session, &format!("shot {name}"));
 	}
+	let app = session.app();
+	app.session.settings.theme = initial;
+	app.show_theme(false);
 }
 
 #[cfg(native)]
@@ -228,6 +287,7 @@ fn native_call_scrolls_to_the_same_chat_and_keeps_the_canvas() {
 		let (commands, rx) = flume::bounded(12);
 		let (_events, events) = flume::bounded(2);
 		super::mount(app, pane, commands, events).unwrap();
+		assert_eq!(rx.try_recv().unwrap(), json!({"type":"canvas.theme","dark":dark}));
 		super::receive(
 			app,
 			Message::Event(
@@ -336,11 +396,11 @@ fn native_call_scrolls_to_the_same_chat_and_keeps_the_canvas() {
 		#[cfg(native)]
 		whiteboard(session.app(), pane, "assert(not pcall(function() cx.whiteboard:read(p) end))");
 
-		let (commands, _rx) = flume::bounded(12);
+		let (commands, rx) = flume::bounded(12);
 		let (_events, events) = flume::bounded(2);
 		super::mount(session.app(), pane, commands, events).unwrap();
 		run(&mut session, "wait 600");
-		illustrate(&mut session);
+		illustrate(&mut session, pane, dark, &rx);
 		#[cfg(native)]
 		if width >= 1200.0 {
 			desktop_zoom(&mut session, pane);

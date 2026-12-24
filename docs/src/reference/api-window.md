@@ -1481,7 +1481,10 @@ board. A `cx.canvas` panel or another block kind raises.
 `read` lists shapes back to front, each group before what is inside it,
 with `id`, `type`, the page box of its frame (`x`, `y`, `w`, `h`), text and
 style (defaults left out), plus `view`: the page area the user sees now
-and its `zoom`. Filter with `ids` (with what is inside them), `area`
+and its `zoom`. `dark` reports the current window appearance, even when it
+follows the system. Use `color = "ink"` for strokes and text that stay
+legible on the page when the appearance changes.
+Filter with `ids` (with what is inside them), `area`
 (`{x, y, w, h}`) and `max_shapes` (default 200, at most 2000).
 
 `edit` applies its edits in order as one undo step that the user can undo.

@@ -82,6 +82,23 @@
 		position: absolute;
 		inset: 0;
 		--canvas-page: transparent;
+		--fig-fg: var(--t1);
+		--fig-muted: var(--t3);
+		--fig-surface: var(--l1);
+		--fig-border: var(--l3);
+		--fig-accent: var(--accent);
+		--fig-success: var(--ok);
+		--fig-warning: var(--warn);
+		--fig-error: var(--bad);
+		--fig-c1: light-dark(
+			oklch(from var(--tk-keyword, var(--accent)) 0.65 clamp(0.12, c, 0.17) h),
+			oklch(from var(--tk-keyword, var(--accent)) 0.68 clamp(0.11, c, 0.14) h)
+		);
+		--fig-c2: oklch(from var(--fig-c1) l c calc(h + 120));
+		--fig-c3: oklch(from var(--fig-c1) l c calc(h + 240));
+		--fig-c4: oklch(from var(--fig-c1) l c calc(h + 60));
+		--fig-c5: oklch(from var(--fig-c1) l c calc(h + 180));
+		--fig-c6: oklch(from var(--fig-c1) l c calc(h + 300));
 	}
 	.nc-board {
 		position: relative;

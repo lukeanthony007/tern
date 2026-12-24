@@ -2371,6 +2371,8 @@ export type WhiteboardShape = {
 export type WhiteboardState = {
 	--- Pane id.
 	block: number,
+	--- The displayed canvas is dark. The ink swatch contrasts in either appearance.
+	dark: boolean,
 	look: string,
 	paper: string,
 	--- The page area the user sees now, and its zoom (1 is 100%).

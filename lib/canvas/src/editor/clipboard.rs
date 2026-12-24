@@ -203,6 +203,13 @@ impl SvgPicture {
 		let svg = Svg::parse(t.as_bytes(), Some(fonts))
 			.inspect_err(|error| tracing::debug!(%error, "pasted SVG did not parse"))
 			.ok()?;
+		Self::from_svg(svg)
+	}
+
+	/// A document already parsed with the host's fonts and inherited colors,
+	/// keeping the same bounded pixel grid as a pasted SVG.
+	#[must_use]
+	pub fn from_svg(svg: Svg) -> Option<Self> {
 		let size = svg.size();
 		let (w, h) = (size.w, size.h);
 		let side = f64::from(w.max(h));

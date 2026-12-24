@@ -236,6 +236,7 @@ fn mount(
 	ui.add_class(grid.root(), "call-grid");
 	ui.add_class(grid.root(), "call-above");
 	app.call = Some(call);
+	theme_changed(app);
 	clock(app);
 	Ok(())
 }
@@ -327,6 +328,17 @@ fn end(app: &mut Tern) {
 			&& let Some(g) = c.grid.get(ui)
 		{
 			ui.focus(g.input());
+		}
+	}
+}
+
+/// Send the displayed appearance before the first prompt, even if the
+/// whiteboard hasn't been opened. The media worker has no visible window.
+pub(super) fn theme_changed(app: &mut Tern) {
+	if let Some(call) = &app.call {
+		call.send(json!({"type":"canvas.theme","dark":app.theme == stencil_kit::Theme::Dark}));
+		if let Some(board) = &call.board {
+			board.theme_changed(&mut app.ui);
 		}
 	}
 }

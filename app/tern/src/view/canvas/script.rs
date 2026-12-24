@@ -302,6 +302,7 @@ pub fn read(app: &mut Tern, id: u64, query: &Map<String, Value>) -> Result<Value
 	let meta = doc.meta();
 	Ok(json!({
 		"block": id,
+		"dark": app.theme == stencil_kit::Theme::Dark,
 		"look": name(meta.look),
 		"paper": name(meta.paper),
 		"view": {

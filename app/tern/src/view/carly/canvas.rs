@@ -66,9 +66,10 @@ pub fn builtins() -> [Builtin; 4] {
 					"Read a canvas block (the whiteboard): every shape back to front with its id, \
 					 type, page box (x, y, w, h), text, color, fill, outline width, dash, font size, \
 					 opacity, group and lock, and arrow and line ends; the page area the user sees now \
-					 (`view`), the selection, the look, the paper, the style new shapes take and how \
-					 many steps undo and redo can take. Coordinates are page units (a view px at \
-					 100%). Filter with `ids` (with what is inside them) or `area`.",
+					 (`view`), the selection, whether the canvas is `dark`, the look, the paper, the \
+					 style new shapes take and how many steps undo and redo can take. Use `ink` for \
+					 text and strokes that adapt to the theme. Coordinates are page units (a view px \
+					 at 100%). Filter with `ids` (with what is inside them) or `area`.",
 				),
 				parameters:  json!({
 					"type": "object",

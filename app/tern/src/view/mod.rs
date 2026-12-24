@@ -1533,13 +1533,17 @@ impl Tern {
 				.set_preferences(stencil_ui::Preferences { dark: scheme, ..preferences });
 			turned = true;
 		}
-		if style_tokens::sync(self) || self.tint != Some(variant) || self.overlay != sheet {
+		let retint = style_tokens::sync(self) || self.tint != Some(variant) || self.overlay != sheet;
+		if retint {
 			self.tint = Some(variant);
 			let mut chrome = variant;
 			style_tokens::accent(&mut chrome, self.session.settings.style_tokens.as_ref());
 			theme_picker::tint(self, &chrome, sheet.as_deref());
 			self.overlay = sheet;
 			self.session.set_colors(crate::profile::theme(&variant));
+		}
+		if turned || retint {
+			native_call::theme_changed(self);
 		}
 		self
 			.session

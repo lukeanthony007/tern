@@ -17,10 +17,11 @@ use stencil_canvas::{
 	},
 	view::{CanvasEvent, CanvasView, Options, SHEET},
 };
+use stencil_diagram_view::figure::{self, Palette, PaletteVars};
 use stencil_kit::Theme;
 use stencil_math::DVec2;
-use stencil_media::SvgFonts;
-use stencil_ui::{Document, EventKind, NodeId, Sheet, Tag, sheet};
+use stencil_media::{Options as SvgOptions, Svg, SvgFonts};
+use stencil_ui::{Document, EventKind, NodeId, Sheet, Tag, css::Scheme, sheet};
 
 use crate::view::{ShellMode, Tern, canvas, defer};
 
@@ -69,44 +70,57 @@ struct State {
 	held:      Option<(Arc<ImageRequest>, PreparedImage)>,
 	/// Only assets introduced by this board, never the person's uploads.
 	assets:    BTreeSet<AssetId>,
+	/// Inherited SVG colors, including before this canvas first paints.
+	palette:   Palette,
 }
 
 struct Item {
-	source:  Value,
+	source:        Value,
 	/// Last agent-written shapes, not the person's edited versions.
-	parts:   BTreeMap<String, Shape>,
-	image:   Option<(ImageSource, Asset)>,
+	parts:         BTreeMap<String, Shape>,
+	image:         Option<(ImageSource, Asset)>,
 	/// The newest source replaces queued work, not the image on screen.
-	pending: Option<Arc<ImageRequest>>,
+	pending:       Option<Arc<ImageRequest>>,
+	/// A failed recolor is tried only once in each host palette.
+	theme_attempt: Option<Palette>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ImageSource {
-	kind:   String,
-	source: Arc<str>,
+	kind:    String,
+	source:  Arc<str>,
+	palette: Option<Palette>,
 }
 
 impl ImageSource {
-	fn matches(&self, source: &Value) -> bool {
-		self.kind == text(source, "kind") && self.source.as_ref() == text(source, "source")
+	fn matches(&self, source: &Value, palette: Palette) -> bool {
+		self.kind == text(source, "kind")
+			&& self.source.as_ref() == text(source, "source")
+			&& self.palette == svg_palette(source, palette)
+	}
+
+	fn same_source(&self, other: &Self) -> bool {
+		self.kind == other.kind && self.source == other.source
 	}
 }
 
 struct ImageRequest {
-	serial: u64,
-	id:     String,
-	root:   Id,
-	input:  ImageSource,
+	serial:  u64,
+	id:      String,
+	root:    Id,
+	input:   ImageSource,
+	/// Recolor the last successful frame without replacing queued source.
+	retheme: bool,
 }
 
 impl Item {
-	fn queue_image(&mut self, id: &str, serial: &mut u64) {
+	fn queue_image(&mut self, id: &str, serial: &mut u64, palette: Palette) {
 		if !matches!(text(&self.source, "kind"), "svg" | "mermaid" | "image")
 			|| matches!(text(&self.source, "source"), "" | "camera")
 			|| self
 				.image
 				.as_ref()
-				.is_some_and(|(input, _)| input.matches(&self.source))
+				.is_some_and(|(input, _)| input.matches(&self.source, palette))
 		{
 			self.pending = None;
 			return;
@@ -114,19 +128,21 @@ impl Item {
 		if self
 			.pending
 			.as_ref()
-			.is_some_and(|request| request.input.matches(&self.source))
+			.is_some_and(|request| request.input.matches(&self.source, palette))
 		{
 			return;
 		}
 		*serial += 1;
 		self.pending = Some(Arc::new(ImageRequest {
-			serial: *serial,
-			id:     id.to_owned(),
-			root:   self.parts["root"].id,
-			input:  ImageSource {
-				kind:   text(&self.source, "kind").to_owned(),
-				source: Arc::from(text(&self.source, "source")),
+			serial:  *serial,
+			id:      id.to_owned(),
+			root:    self.parts["root"].id,
+			input:   ImageSource {
+				kind:    text(&self.source, "kind").to_owned(),
+				source:  Arc::from(text(&self.source, "source")),
+				palette: svg_palette(&self.source, palette),
 			},
+			retheme: false,
 		}));
 	}
 
@@ -140,17 +156,38 @@ impl Item {
 }
 
 impl State {
+	fn set_palette(&mut self, palette: Palette) {
+		if self.closed || self.palette == palette {
+			return;
+		}
+		self.palette = palette;
+		for (id, item) in &mut self.items {
+			item.theme_attempt = None;
+			item.queue_image(id, &mut self.image_seq, palette);
+		}
+	}
+
 	fn accepts_image(&self, request: &ImageRequest) -> bool {
 		!self.closed
+			&& request
+				.input
+				.palette
+				.is_none_or(|palette| palette == self.palette)
 			&& self
 				.active
 				.as_ref()
 				.is_some_and(|active| active.serial == request.serial)
 			&& self.items.get(&request.id).is_some_and(|item| {
 				item.parts["root"].id == request.root
-					&& item.pending.as_ref().is_some_and(|pending| {
-						pending.serial >= request.serial && pending.input.kind == request.input.kind
-					})
+					&& if request.retheme {
+						item.image.as_ref().is_some_and(|(input, _)| {
+							input.same_source(&request.input) && input.palette != request.input.palette
+						})
+					} else {
+						item.pending.as_ref().is_some_and(|pending| {
+							pending.serial >= request.serial && pending.input.kind == request.input.kind
+						})
+					}
 			})
 	}
 
@@ -163,12 +200,38 @@ impl State {
 				item.pending = None;
 			}
 		}
-		let request = self
-			.items
-			.values()
-			.filter_map(|item| item.pending.as_ref())
-			.min_by_key(|request| request.serial)
-			.cloned()?;
+		// Recolor the visible frame first, even when a newer partial source
+		// cannot parse yet. Its source is already retained by the shown image;
+		// there is still only one active job and one newest queued frame.
+		let palette = self.palette;
+		let refresh = self.items.iter_mut().find_map(|(id, item)| {
+			if !item.image_alive(doc) || item.theme_attempt == Some(palette) {
+				return None;
+			}
+			let (input, _) = item.image.as_ref()?;
+			if input.palette.is_none_or(|shown| shown == palette) {
+				return None;
+			}
+			item.theme_attempt = Some(palette);
+			self.image_seq += 1;
+			let mut input = input.clone();
+			input.palette = Some(palette);
+			Some(Arc::new(ImageRequest {
+				serial: self.image_seq,
+				id: id.clone(),
+				root: item.parts["root"].id,
+				input,
+				retheme: true,
+			}))
+		});
+		let request = refresh.or_else(|| {
+			self
+				.items
+				.values()
+				.filter_map(|item| item.pending.as_ref())
+				.min_by_key(|request| request.serial)
+				.cloned()
+		})?;
 		self.active = Some(Arc::clone(&request));
 		Some(request)
 	}
@@ -217,14 +280,85 @@ impl State {
 		}
 		self.active = None;
 		if let Some(item) = self.items.get_mut(&request.id)
-			&& item
-				.pending
-				.as_ref()
-				.is_some_and(|pending| pending.serial == request.serial)
-		{
+			&& item.pending.as_ref().is_some_and(|pending| {
+				pending.serial == request.serial
+					|| item
+						.image
+						.as_ref()
+						.is_some_and(|(input, _)| *input == pending.input)
+			}) {
 			item.pending = None;
 		}
 	}
+}
+
+/// Uploads and literal SVG colors keep their original pixels.
+fn svg_palette(source: &Value, palette: Palette) -> Option<Palette> {
+	let svg = text(source, "source");
+	(text(source, "kind") == "svg"
+		&& (svg.contains("var(")
+			|| svg
+				.as_bytes()
+				.array_windows::<12>()
+				.any(|w| w.eq_ignore_ascii_case(b"currentcolor"))))
+	.then_some(palette)
+}
+
+/// Native theme colors before inherited figure variables are available.
+/// Never let an early dark-board frame inherit the SVG renderer's black.
+fn native_palette(dark: bool) -> Palette {
+	let diagram = if dark {
+		stencil_diagram::Theme::DARK
+	} else {
+		stencil_diagram::Theme::LIGHT
+	};
+	let canvas = stencil_canvas::theme::Theme::new(dark);
+	let ink = |at: usize| canvas.ink(Color::Swatch(Swatch::ALL[at])).to_rgba8();
+	Palette([
+		diagram.fg,
+		diagram.muted,
+		diagram.surface,
+		diagram.border,
+		diagram.accent,
+		ink(4),
+		ink(3),
+		ink(1),
+		ink(9),
+		ink(4),
+		ink(1),
+		ink(8),
+		ink(6),
+		ink(10),
+	])
+}
+
+fn host_palette(ui: &mut Document, root: NodeId) -> Palette {
+	// The root already has its new tint. Descendants still have the old
+	// Theme context until the next structural render.
+	let dark = Theme::current(ui) == Theme::Dark;
+	ui.resolve_pending_styles(root);
+	let style = &ui.node(root).style().computed;
+	if (style.scheme() == Scheme::Dark) == dark && style.var_color("--fig-fg").is_some() {
+		PaletteVars::default().read(style)
+	} else {
+		native_palette(dark)
+	}
+}
+
+/// Both complete and partial frames inherit the same palette, without
+/// baking an opaque page into their background or rewriting literal colors.
+fn parse_svg(source: &str, fonts: &SvgFonts, palette: Option<Palette>) -> Option<SvgPicture> {
+	let parse = |source: &str| {
+		Svg::parse_with(source.as_bytes(), SvgOptions {
+			font_family: "sans-serif".to_owned(),
+			properties: palette.map_or_else(Vec::new, |palette| palette.properties()),
+			typesetter: Some(fonts.typesetter()),
+			..SvgOptions::default()
+		})
+		.ok()
+	};
+	let svg = parse(source).or_else(|| figure::repair(source).and_then(|source| parse(&source)))?;
+	SvgPicture::from_svg(svg)
 }
 
 enum PreparedImage {
@@ -245,7 +379,8 @@ impl Board {
 			seed,
 		);
 		let view = CanvasView::mount(ui, root, editor, Options { keys: false, chrome: true });
-		let state = Rc::new(RefCell::new(State { next: 1, ..State::default() }));
+		let palette = host_palette(ui, view.root());
+		let state = Rc::new(RefCell::new(State { next: 1, palette, ..State::default() }));
 		for kind in [
 			EventKind::PointerDown,
 			EventKind::PointerUp,
@@ -329,6 +464,14 @@ impl Board {
 		&self.view
 	}
 
+	/// Called after the host applies its final theme and tint, also while
+	/// hidden. Existing image ids and hand edits survive the new pixels.
+	pub(super) fn theme_changed(&self, ui: &mut Document) {
+		let palette = host_palette(ui, self.view.root());
+		self.state.borrow_mut().set_palette(palette);
+		self.image(ui);
+	}
+
 	pub(super) fn refresh(&self, ui: &mut Document) {
 		let phone = ui
 			.context::<ShellMode>(self.view.root())
@@ -347,6 +490,7 @@ impl Board {
 		if state.closed {
 			return;
 		}
+		let palette = state.palette;
 		state.revision = scene.get("revision").and_then(Value::as_u64).unwrap_or(0);
 		let editor = self.view.editor();
 		let doc = editor.doc();
@@ -390,10 +534,11 @@ impl Board {
 					Kind::Group,
 				);
 				state.items.insert(id.to_owned(), Item {
-					source:  Value::Null,
-					parts:   BTreeMap::from([(String::from("root"), shape)]),
-					image:   None,
-					pending: None,
+					source:        Value::Null,
+					parts:         BTreeMap::from([(String::from("root"), shape)]),
+					image:         None,
+					pending:       None,
+					theme_attempt: None,
 				});
 			}
 		}
@@ -431,7 +576,7 @@ impl Board {
 			reconcile(doc, &item.parts, &parts, first, &mut ops);
 			item.parts = parts;
 			item.source = source.clone();
-			item.queue_image(id, image_seq);
+			item.queue_image(id, image_seq, palette);
 		}
 		let selection = scene.get("selection").cloned().unwrap_or(Value::Null);
 		let focus = scene.get("focus").cloned().unwrap_or(Value::Null);
@@ -500,7 +645,7 @@ impl Board {
 		};
 		let fonts = SvgFonts::of(&mut ui.fonts);
 		let registrations = (request.input.kind == "mermaid").then(|| ui.fonts.registrations());
-		let dark = ui.context::<Theme>(self.view.root()) == Some(&Theme::Dark);
+		let dark = Theme::current(ui) == Theme::Dark;
 		let (tx, rx) = flume::bounded(1);
 		let board = Self { view: self.view.clone(), state: Rc::clone(&self.state) };
 		let answer = Arc::clone(&request);
@@ -540,8 +685,13 @@ impl Board {
 				} else {
 					None
 				};
-				SvgPicture::parse(markup.as_deref().unwrap_or(&request.input.source), &fonts)
-					.map(PreparedImage::Svg)
+				let source = markup.as_deref().unwrap_or(&request.input.source);
+				let svg = if request.input.kind == "svg" {
+					parse_svg(source, &fonts, request.input.palette)
+				} else {
+					SvgPicture::parse(source, &fonts)
+				};
+				svg.map(PreparedImage::Svg)
 					.ok_or_else(|| String::from("This image could not be read."))
 			})();
 			let _ = tx.send(result);
@@ -592,7 +742,10 @@ impl Board {
 	}
 
 	fn svg(&self, ui: &mut Document, request: Arc<ImageRequest>, svg: SvgPicture) {
-		let picture = stencil_ui::picture::Picture::new(svg.svg, svg.pixels);
+		let mut picture = stencil_ui::picture::Picture::new(svg.svg, svg.pixels);
+		if let Some(palette) = request.input.palette {
+			picture.current_color = palette.fg().rgb();
+		}
 		let board = Self { view: self.view.clone(), state: Rc::clone(&self.state) };
 		ui.picture_for(self.view.root(), picture, move |ui, pixels| {
 			if !board.accepts_image(&request) {
@@ -1340,15 +1493,17 @@ mod tests {
 	fn image_board() -> (State, Editor) {
 		let root = Shape::new(Id(1), ZIndex::first(), Kind::Group);
 		let item = Item {
-			source:  json!({ "id": "drawing", "kind": "svg", "source": "first",
+			source:        json!({ "id": "drawing", "kind": "svg", "source": "first",
 				"x": 10, "y": 20, "w": 320, "h": 180 }),
-			parts:   BTreeMap::from([(String::from("root"), root.clone())]),
-			image:   None,
-			pending: None,
+			parts:         BTreeMap::from([(String::from("root"), root.clone())]),
+			image:         None,
+			pending:       None,
+			theme_attempt: None,
 		};
 		let state = State {
 			items: BTreeMap::from([(String::from("drawing"), item)]),
 			next: 2,
+			palette: native_palette(false),
 			..State::default()
 		};
 		let editor = Editor::new(Snapshot { shapes: vec![root], ..Snapshot::default() }, 91);
@@ -1356,10 +1511,10 @@ mod tests {
 	}
 
 	fn queue(state: &mut State, source: &str) {
-		let State { items, image_seq, .. } = state;
+		let State { items, image_seq, palette, .. } = state;
 		let item = items.get_mut("drawing").unwrap();
 		item.source["source"] = json!(source);
-		item.queue_image("drawing", image_seq);
+		item.queue_image("drawing", image_seq, *palette);
 	}
 
 	fn asset(serial: u128) -> Asset {
@@ -1431,6 +1586,97 @@ mod tests {
 			"a retired result cannot replace completion"
 		);
 		assert!(state.take_image(editor.doc()).is_none());
+	}
+
+	#[test]
+	fn theme_changes_recolor_in_place_before_delivering_the_newest_pending_frame() {
+		let (mut state, mut editor) = image_board();
+		let first_source =
+			r#"<svg viewBox="0 0 10 10"><path stroke="currentColor" d="M0 0L10 10"/></svg>"#;
+		queue(&mut state, first_source);
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		let id = state.items["drawing"].parts["image"].id;
+		let mut moved = editor.doc().shape(id).unwrap().clone();
+		moved.x = 240.0;
+		editor.receive(&Change::from(Op::Put(moved)));
+		queue(&mut state, "<svg viewBox=\"0 0 10 10\"><path stroke=\"var(--fg)\"");
+		let old_theme = state.take_image(editor.doc()).unwrap();
+		state.set_palette(native_palette(true));
+		queue(&mut state, "<svg viewBox=\"0 0 10 10\"><circle fill=\"var(--accent)\"");
+		let pending = Arc::clone(state.items["drawing"].pending.as_ref().unwrap());
+		assert!(image_change(&mut state, editor.doc(), &old_theme, asset(2)).is_empty());
+		state.finish_image(&old_theme);
+		let refresh = state.take_image(editor.doc()).unwrap();
+		assert!(refresh.retheme);
+		assert_eq!(refresh.input.source.as_ref(), first_source);
+		land(&mut state, &mut editor, &refresh, asset(3));
+		assert_eq!(state.items["drawing"].parts["image"].id, id);
+		assert_eq!(editor.doc().shape(id).unwrap().x, 240.0);
+		assert!(matches!(&editor.doc().shape(id).unwrap().kind,
+			Kind::Image(image) if image.asset == AssetId(3)));
+		let newest = state.take_image(editor.doc()).unwrap();
+		assert!(Arc::ptr_eq(&newest, &pending), "recoloring never replaces queued source");
+		land(&mut state, &mut editor, &newest, asset(4));
+		assert!(state.take_image(editor.doc()).is_none());
+		assert_eq!(editor.doc().records().assets().len(), 1);
+		assert!(!editor.history().can_undo());
+	}
+
+	#[test]
+	fn recoloring_a_completed_frame_coalesces_its_queued_duplicate() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "<svg><path stroke=\"currentColor\"/></svg>");
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		state.set_palette(native_palette(true));
+		let refresh = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &refresh, asset(2));
+		assert!(state.take_image(editor.doc()).is_none(), "the finished frame is drawn once");
+		let id = state.items["drawing"].parts["image"].id;
+		assert!(matches!(&editor.doc().shape(id).unwrap().kind,
+			Kind::Image(image) if image.asset == AssetId(2)));
+		assert_eq!(editor.doc().records().assets().len(), 1);
+	}
+
+	#[test]
+	fn theme_changes_leave_literal_colors_and_uploads_untouched() {
+		for (kind, source) in [
+			("svg", r##"<svg viewBox="0 0 10 10"><path stroke="#000" d="M0 0L10 10"/></svg>"##),
+			("image", "data:image/svg+xml;base64,currentColor"),
+		] {
+			let (mut state, mut editor) = image_board();
+			state.items.get_mut("drawing").unwrap().source["kind"] = json!(kind);
+			queue(&mut state, source);
+			let first = state.take_image(editor.doc()).unwrap();
+			land(&mut state, &mut editor, &first, asset(1));
+			state.set_palette(native_palette(true));
+			assert!(state.take_image(editor.doc()).is_none());
+			assert_eq!(editor.doc().records().assets().len(), 1);
+			let id = state.items["drawing"].parts["image"].id;
+			assert!(matches!(&editor.doc().shape(id).unwrap().kind,
+				Kind::Image(image) if image.asset == AssetId(1)));
+		}
+	}
+
+	#[test]
+	fn a_failed_recolor_does_not_starve_pending_frames_or_retry_forever() {
+		let (mut state, mut editor) = image_board();
+		queue(&mut state, "<svg><path stroke=\"currentColor\"/></svg>");
+		let first = state.take_image(editor.doc()).unwrap();
+		land(&mut state, &mut editor, &first, asset(1));
+		queue(&mut state, "<svg><circle fill=\"var(--fg)\"/></svg>");
+		state.set_palette(native_palette(true));
+		let refresh = state.take_image(editor.doc()).unwrap();
+		assert!(refresh.retheme);
+		state.finish_image(&refresh);
+		let newest = state.take_image(editor.doc()).unwrap();
+		assert!(!newest.retheme);
+		state.finish_image(&newest);
+		assert!(state.take_image(editor.doc()).is_none());
+		state.set_palette(native_palette(false));
+		state.set_palette(native_palette(true));
+		assert!(state.take_image(editor.doc()).unwrap().retheme, "a later switch can retry");
 	}
 
 	#[test]
