@@ -3,15 +3,13 @@
 //! middle to either edge, so a syllable travels out rather than blinking off.
 
 use stencil_math::{Affine2, Vec2};
-use stencil_ui::{PaintCx, Painted, VarColor, css::Property, gfx};
+use stencil_ui::{PaintCx, Painted, css::Property, gfx};
 
 #[derive(Default)]
 pub(super) struct Glow {
 	// Newest first, enough for both crests and the rise of the oldest sample.
 	samples: [(f64, f32); 12],
 	stopped: Option<f64>,
-	second:  VarColor,
-	live:    VarColor,
 }
 
 impl Glow {
@@ -54,27 +52,23 @@ impl Painted for Glow {
 		if latest == 0.0 && now >= since + 800.0 {
 			return;
 		}
-		let accent = cx.style.color(Property::Color);
-		self.second.sync(cx.style, "--a1");
-		self.live.sync(cx.style, "--live");
-		let second = self.second.get(accent);
-		let live = self.live.get(accent);
+		let crest = cx.style.color(Property::Color);
+		let wake = cx.style.color(Property::Fill);
 		let bottom = Vec2::new(r.x, r.y + r.h);
 		let end = bottom + Vec2::new(r.w, 0.0);
-		let paint = |alpha| {
-			gfx::Paint::Gradient(gfx::Gradient::new(
-				gfx::GradientGeometry::Linear { start: bottom, end },
-				[
-					gfx::Stop { offset: 0.0, color: second.fade(0.0) },
-					gfx::Stop { offset: 0.24, color: second.fade(alpha) },
-					gfx::Stop { offset: 0.5, color: accent.fade(alpha) },
-					gfx::Stop { offset: 0.76, color: live.fade(alpha) },
-					gfx::Stop { offset: 1.0, color: live.fade(0.0) },
-				],
-			))
-		};
-		// Each crest meets the bottom at both ends, closing its fill below it.
-		for (delay, depth, alpha) in [(110.0, 0.62, 0.48), (0.0, 1.0, 0.92)] {
+		// The two colors cross where the waves overlap, not at a fixed x.
+		for (delay, depth, alpha, ink) in [(110.0, 0.62, 0.48, wake), (0.0, 1.0, 0.92, crest)] {
+			let paint = |opacity| {
+				gfx::Paint::Gradient(gfx::Gradient::new(
+					gfx::GradientGeometry::Linear { start: bottom, end },
+					[
+						gfx::Stop { offset: 0.0, color: ink.fade(0.0) },
+						gfx::Stop { offset: 0.24, color: ink.fade(opacity) },
+						gfx::Stop { offset: 0.76, color: ink.fade(opacity) },
+						gfx::Stop { offset: 1.0, color: ink.fade(0.0) },
+					],
+				))
+			};
 			let mut curve = gfx::PathBuilder::with_capacity(66);
 			curve.move_to(bottom);
 			let mut previous = bottom;
