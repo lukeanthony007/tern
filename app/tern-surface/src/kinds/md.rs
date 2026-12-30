@@ -971,12 +971,14 @@ pub(crate) fn sync_rail_tail(cx: &mut Cx<'_>, tail: HashSet<Arc<str>>) {
 /// rest. The default stands alone and shows every step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Seat {
+	/// The thought leads into work: show its paragraphs, not just step titles.
+	pub leading: bool,
 	/// A rail of the step shows above it: its first step takes a dot, not
 	/// the brain (`sf-rail-join`).
-	pub above: bool,
+	pub above:   bool,
 	/// A rail of the step shows below it: its last step's line runs on
 	/// (`sf-rail-on`).
-	pub below: bool,
+	pub below:   bool,
 }
 
 /// Seats thought body `id`'s rail in its run step ([`Seat`]); a drawn rail

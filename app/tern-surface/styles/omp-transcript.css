@@ -189,7 +189,6 @@
 	}
 	:scope .sf-work-label:focus-visible,
 	:scope .sf-work-counter:focus-visible,
-	:scope .sf-work-checkpoint:focus-visible,
 	:scope .sf-work-line:focus-visible {
 		box-shadow: 0 0 0 1px var(--accent);
 	}
@@ -341,7 +340,6 @@
 	.sf-main .sf-work-head.open .sf-chev {
 		transform: none;
 	}
-	.sf-main .sf-work-checkpoint,
 	.sf-main .sf-work-line {
 		margin-left: calc(var(--sf-work-depth, 1) * 14px);
 		display: flex;
@@ -362,7 +360,6 @@
 }
 
 @scope (.sf-main) {
-	:scope .sf-work-checkpoint:is(.open, :hover),
 	:scope .sf-work-line:not(.inert):hover {
 		color: var(--t1);
 		transition-duration: 0s;
@@ -389,7 +386,6 @@
 }
 
 @scope (.sf-region) {
-	.sf-work-checkpoint > .sf-work-row,
 	.sf-work-line > .sf-work-row {
 		display: flex;
 		align-items: center;
@@ -553,31 +549,18 @@
 		display: grid;
 		transform: none;
 	}
-	.sf-work-checkpoint > .sf-work-row {
-		font: 500 13px/1.3 var(--sans);
-		min-height: 28px;
-	}
-	.sf-work-failures,
-	.sf-work-meta {
+	.sf-work-failures {
 		flex: none;
 		font: 12px/17px var(--sans);
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
 		color: var(--bad-ink);
 	}
-	.sf-work-meta {
-		margin-left: auto;
-		color: var(--t3);
-	}
-	.sf-work-checkpoint > .sf-work-row > .sf-chev,
 	.sf-work-line:is(.thought, .sf-work-batch) > .sf-work-row > .sf-chev {
 		display: grid;
 		order: -1;
 		color: var(--t3);
 		opacity: 1;
-	}
-	.sf-work-checkpoint.open > .sf-work-row > .sf-chev {
-		transform: none;
 	}
 	.sf-work-line.thought > .sf-work-row > .sf-work-text {
 		font-style: italic;
@@ -1087,11 +1070,11 @@
 	   apart like the lines around it */
 	:scope
 		> .sf-work-inline
-		.sf-section[data-role='omp.thinking']:has(> .sf-section-body > .sf-rail)
+		.sf-section[data-chat-part='thought']:not([data-live]):has(> .sf-section-body > .sf-rail)
 		> .sf-section-head,
 	:scope
 		> *
-		> .sf-section.sf-work-inline[data-role='omp.thinking']:has(> .sf-section-body > .sf-rail)
+		> .sf-section.sf-work-inline[data-chat-part='thought']:not([data-live]):has(> .sf-section-body > .sf-rail)
 		> .sf-section-head {
 		display: none;
 	}

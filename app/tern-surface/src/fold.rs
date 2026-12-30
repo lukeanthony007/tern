@@ -1,8 +1,8 @@
 //! Inter-message work disclosure ([`Env::fold_work`]).
 //!
 //! Replies stay on the conversation timeline. Each intervening run of
-//! thoughts, tools and receipts has one outer disclosure. Inside it, named
-//! checkpoints hold thinking chains and independently foldable tool batches.
+//! thoughts, tools and receipts has one outer disclosure. Inside it, a
+//! thought reads in full before the calls and receipts it introduces.
 //! Each tool still has its own detail disclosure. Only thought sections
 //! supplied by the transcript are rendered; no reasoning is synthesized.
 //!
@@ -48,9 +48,6 @@ use crate::{
 	view::{self, Cx, State},
 	work_changes::{self, Changes},
 };
-
-mod checkpoints;
-use checkpoints::{Stage, StageLine};
 
 /// How long the fold's own motion runs (ms): what takes a closing's place
 /// growing in ([`grow`]), and the rails easing with it. The closing itself is
@@ -110,7 +107,15 @@ impl HeadDom {
 		let stat = header.stat.draw(ui, self.stat);
 		ui.toggle_class(self.counter, "sf-hidden", stat.is_empty());
 		let mut aria = label;
-		checkpoints::failures(ui, self.failures, header.failures, &mut aria);
+		ui.toggle_class(self.failures, "sf-hidden", header.failures == 0);
+		if header.failures != 0 {
+			let text = tr!("tape.failed_count", count = header.failures);
+			ui.set_text(self.failures, &text);
+			aria.push_str(", ");
+			aria.push_str(&text);
+		} else {
+			ui.set_text(self.failures, "");
+		}
 		if !stat.is_empty() {
 			aria.push(' ');
 			aria.push_str(&stat);
@@ -160,10 +165,6 @@ pub struct Head {
 	/// Independent disclosure choices and lazily mounted heads of tool batches.
 	batches:     HashSet<String>,
 	batch_lines: HashMap<String, Line>,
-	/// A missing choice follows the live checkpoint; explicit choices survive
-	/// refolds.
-	choices:     HashMap<String, bool>,
-	stages:      HashMap<String, StageLine>,
 	/// The user's hand changed what the run shows ([`flip`], [`toggle`]),
 	/// or an [`apply`] began a closing: the next [`place`] grows in what it
 	/// seats, and an [`apply`] by the user's hand the blocks it unfolds.
@@ -194,8 +195,6 @@ impl Head {
 			lines:       HashMap::default(),
 			batches:     HashSet::default(),
 			batch_lines: HashMap::default(),
-			choices:     HashMap::default(),
-			stages:      HashMap::default(),
 			moving:      false,
 			closing:     false,
 			pending:     HashSet::default(),
@@ -207,11 +206,6 @@ impl Head {
 	pub fn remove(self, ui: &mut UiDocument, st: &mut State) {
 		if let Some(dom) = self.dom {
 			dom.remove(ui, st);
-		}
-		for stage in self.stages.into_values() {
-			if ui.contains(stage.el) {
-				ui.remove(stage.el);
-			}
 		}
 		for line in self
 			.lines
@@ -384,7 +378,6 @@ impl Head {
 			self.all,
 			&self.opened,
 			&self.batches,
-			&self.choices,
 			!self.shots.is_empty(),
 		);
 	}
@@ -524,10 +517,6 @@ struct ProjectedItem {
 	show:       Show,
 	head:       bool,
 	gallery:    bool,
-	/// The checkpoint anchor, also recorded for descendants behind a closed
-	/// head.
-	owner:      Option<usize>,
-	stage_open: bool,
 	/// The first step of the containing tool batch, including its own head.
 	batch:      Option<usize>,
 	/// This anchor carries the batch's disclosure before its tool line.
@@ -554,49 +543,36 @@ impl Projection {
 		all: bool,
 		opened: &HashSet<String>,
 		batches: &HashSet<String>,
-		choices: &HashMap<String, bool>,
 		gallery: bool,
 	) {
 		self.items.clear();
-		let mut owner = None;
-		let mut end = 0;
-		let mut stage_open = false;
+		let mut under_thought = false;
 		for (i, step) in steps.iter().enumerate() {
 			let is_thought = matches!(step.act, Act::Thoughts);
-			if !inline && let Some(stage) = &step.stage {
-				end = stage.end;
-				owner = Some(i);
-				stage_open = choices
-					.get(&step.ids[0])
-					.copied()
-					.unwrap_or(working && end == steps.len());
-			} else if i >= end {
-				owner = None;
-				stage_open = false;
+			if is_thought {
+				under_thought = step.leading && !step.bodies.is_empty();
 			}
-			let show = if !all || (owner.is_some() && !stage_open) {
+			let show = if !all || (step.leading && step.bodies.is_empty()) {
 				Show::Gone
 			} else if (working && i + 1 == steps.len())
 				|| step.live
 				|| matches!(&step.act, Act::Call(c) if matches!(c.status.as_str(), "running" | "pending"))
 			{
 				Show::Now
+			} else if step.leading || (inline && is_thought) {
+				Show::Inline
 			} else if opened.contains(&step.ids[0]) {
 				Show::Open
-			} else if inline && is_thought {
-				Show::Inline
 			} else {
 				Show::Line
 			};
 			self.items.push(ProjectedItem {
 				show,
-				owner,
-				stage_open,
 				head: i == 0,
 				gallery: i == 0 && all && gallery,
 				batch: None,
 				batch_head: false,
-				depth: if owner.is_some() { 2 } else { 1 },
+				depth: if under_thought && !is_thought { 2 } else { 1 },
 			});
 		}
 		if !all {
@@ -894,10 +870,10 @@ struct Step {
 	live:     bool,
 	/// Thought bodies whose rails read as one when shown ([`Seat`]).
 	bodies:   Vec<Body>,
-	/// Summary only at the first anchor of a named checkpoint.
-	stage:    Option<Box<Stage>>,
+	/// A supplied thought introducing actions reads in full under the outer
+	/// fold.
+	leading:  bool,
 	thoughts: usize,
-	nested:   bool,
 	/// The single-job waits it took in ([`Self::take_wait`]), indices into
 	/// [`Self::ids`].
 	waits:    Vec<usize>,
@@ -1545,7 +1521,6 @@ pub fn sync(cx: &mut Cx<'_>, region: NodeId, changed: &[String], unfolded: bool)
 		mount_head(cx, key, region);
 		mount_lines(cx, key, region);
 		mount_batch_lines(cx, key, region);
-		checkpoints::mount(cx, key, region);
 		// A block virtualized away mid-close still needs to finish folding
 		// in the item model; other runs already have their virtual marks.
 		apply(cx.ui, cx.st, key, closing.contains(key));
@@ -1684,7 +1659,6 @@ fn forget_tail(cx: &mut Cx<'_>, old: &[Checkpoint], runs: &[Run], force: bool) -
 			head.opened = std::mem::take(&mut old.opened);
 			head.opens = std::mem::take(&mut old.opens);
 			head.batches = std::mem::take(&mut old.batches);
-			head.choices = std::mem::take(&mut old.choices);
 			old.remove(cx.ui, cx.st);
 			cx.st.transcript.folds.insert(key.clone(), head);
 		}
@@ -1754,13 +1728,6 @@ fn draw_run(cx: &mut Cx<'_>, key: &str, run: Run) {
 		{
 			cx.ui.remove(line.el);
 		}
-		for (_, stage) in head
-			.stages
-			.extract_if(|id, _| !firsts.contains(id.as_str()))
-		{
-			cx.ui.remove(stage.el);
-		}
-		head.choices.retain(|id, _| firsts.contains(id.as_str()));
 		head.batches.retain(|id| firsts.contains(id.as_str()));
 		head.opened.retain(|id| firsts.contains(id.as_str()));
 		head.opens.retain(|id, _| firsts.contains(id.as_str()));
@@ -1940,7 +1907,8 @@ fn on_flip(cx: &mut Cx<'_>, el: NodeId, key: &str) {
 fn mount_lines(cx: &mut Cx<'_>, key: &str, region: NodeId) {
 	let missing = |cx: &Cx<'_>, head: &Head, step: &Step| {
 		// A thought reading inline has no line.
-		!(head.inline && matches!(step.act, Act::Thoughts))
+		!step.leading
+			&& !(head.inline && matches!(step.act, Act::Thoughts))
 			&& cx
 				.st
 				.nodes
@@ -2118,13 +2086,20 @@ fn line_body(ui: &mut UiDocument, el: NodeId) -> LineBody {
 
 /// Writes `step` into its line.
 fn draw(ui: &mut UiDocument, el: NodeId, line: &mut LineBody, step: &Step) {
-	let chain = step.nested || step.thoughts > 1;
+	let chain = step.thoughts > 1;
 	let time = match &step.act {
 		Act::Call(_) => step
 			.took
 			.map_or_default(|ms| clock::format(ms, Format::Short)),
 		Act::Event(e) => e.time.clone(),
-		Act::Thoughts if chain => checkpoints::meta(step.thoughts, "thought", step.took),
+		Act::Thoughts if chain => {
+			let mut text = format!("{} thoughts", step.thoughts);
+			if let Some(ms) = step.took {
+				text.push_str(" · ");
+				text.push_str(&clock::format(ms, Format::Short));
+			}
+			text
+		},
 		Act::Thoughts => String::new(),
 	};
 	let joined = |parts: [String; 4]| {
@@ -2415,11 +2390,11 @@ pub fn open(ui: &mut UiDocument, st: &mut State, chain: &[&str]) -> bool {
 	}
 	if show == Show::Gone {
 		head.show_all(true);
-		// Reveal the checkpoint, not an unrelated thinking disclosure inside it.
-		if let Some(owner) = head.projection.items[i].owner {
-			head.choices.insert(head.steps[owner].ids[0].clone(), true);
-		}
 		head.project();
+		if head.projection.items[i].show == Show::Inline {
+			refold(ui, st, &key);
+			return true;
+		}
 	}
 	if let Some(batch) = head.projection.items[i].batch {
 		head.batches.insert(head.steps[batch].ids[0].clone());
@@ -2481,11 +2456,6 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 			// blocks carry none.
 			let lined = show.line()
 				|| batch_head
-				|| (all && !head.inline && step.stage.is_some())
-				|| head.stages.get(&step.ids[0]).is_some_and(|line| {
-					ui.is_exiting(line.el)
-						|| (ms.is_some() && ui.parent(line.el).is_some() && shown(ui, line.el))
-				})
 				|| head.batch_lines.get(&step.ids[0]).is_some_and(|line| {
 					ui.is_exiting(line.el)
 						|| (ms.is_some() && ui.parent(line.el).is_some() && shown(ui, line.el))
@@ -2511,8 +2481,9 @@ fn apply(ui: &mut UiDocument, st: &mut State, key: &str, model: bool) {
 			for (i, body) in step.bodies.iter().enumerate() {
 				let joined = rail && !body.live;
 				let seat = Seat {
-					above: joined && i > 0 && !step.bodies[i - 1].live,
-					below: joined && step.bodies.get(i + 1).is_some_and(|next| !next.live),
+					leading: joined && step.leading,
+					above:   joined && i > 0 && !step.bodies[i - 1].live,
+					below:   joined && step.bodies.get(i + 1).is_some_and(|next| !next.live),
 				};
 				if st
 					.transcript
@@ -2653,10 +2624,9 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 				.var("--sf-work-depth", usize::from(item.depth));
 		}
 		let batch = head.batch_lines.get(&step.ids[0]).map(|l| l.el);
-		let stage = head.stages.get(&step.ids[0]).map(|l| l.el);
 		let Some((block, slot)) = block else {
 			// The engine released this keyed prefix with its block.
-			for el in line.into_iter().chain(batch).chain(stage) {
+			for el in line.into_iter().chain(batch) {
 				stay(ui, el);
 			}
 			continue;
@@ -2673,14 +2643,6 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 		};
 		let lined = line.is_some_and(|el| seat(el, item.show.line()));
 		let batched = batch.is_some_and(|el| seat(el, item.batch_head));
-		let show_stage = head.all && !head.inline && step.stage.is_some();
-		let staged = stage.is_some_and(|el| seat(el, show_stage));
-		if show_stage
-			&& let Some(line) = head.stages.get_mut(&step.ids[0])
-			&& let Some(summary) = &step.stage
-		{
-			line.draw(ui, summary, item.stage_open);
-		}
 		if item.batch_head
 			&& let Some(start) = item.batch
 		{
@@ -2700,7 +2662,7 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 				);
 			}
 		}
-		let mut decos = [NodeId::default(); 5];
+		let mut decos = [NodeId::default(); 4];
 		let mut n = 0;
 		if let Some(dom) = &head.dom {
 			if item.head {
@@ -2711,10 +2673,6 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 				decos[n] = dom.shots.el;
 				n += 1;
 			}
-		}
-		if let Some(stage) = stage.filter(|_| staged) {
-			decos[n] = stage;
-			n += 1;
 		}
 		if let Some(batch) = batch.filter(|_| batched) {
 			decos[n] = batch;
@@ -2733,7 +2691,7 @@ fn place(ui: &mut UiDocument, st: &mut State, key: &str, region: NodeId) {
 		}
 		ui.set_projected_item_prefix(slot, block, &decos[..n]);
 		// No longer in the prefix, it closes no more.
-		for el in line.into_iter().chain(batch).chain(stage) {
+		for el in line.into_iter().chain(batch) {
 			if ui.parent(el).is_none() {
 				stay(ui, el);
 			}
@@ -2970,7 +2928,15 @@ fn project_suffix(
 ) -> (Vec<Run>, usize) {
 	let (mut suffix, waiting) = runs(doc, main, kept, resume, archived);
 	for run in &mut suffix {
-		checkpoints::group(doc, &mut run.steps);
+		let mut followed_by_work = false;
+		for step in run.steps.iter_mut().rev() {
+			if matches!(step.act, Act::Thoughts) {
+				(step.bodies, step.thoughts) = bodies(doc, &step.ids);
+				step.leading = followed_by_work && !step.live;
+			} else {
+				followed_by_work = true;
+			}
+		}
 	}
 	(suffix, waiting)
 }
@@ -3186,9 +3152,8 @@ impl Step {
 			spot: None,
 			live: false,
 			bodies: Vec::new(),
-			stage: None,
+			leading: false,
 			thoughts: 0,
-			nested: false,
 			waits: Vec::new(),
 		}
 	}

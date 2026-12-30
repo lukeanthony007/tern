@@ -252,7 +252,18 @@ impl<'a> Cx<'a> {
 	/// by sibling-scoped `key` (else id) when toggled, else the `collapsed`
 	/// prop; never for a thought [`Self::held_open`].
 	pub fn collapsed(&self, node: &Node) -> bool {
-		if self.held_open(node) {
+		if self.held_open(node)
+			|| (node.kind() == Kind::Section
+				&& is_thought(node)
+				&& !hidden_thought(node)
+				&& node.children().iter().any(|id| {
+					self
+						.st
+						.transcript
+						.rail_seats
+						.get(id.as_ref())
+						.is_some_and(|seat| seat.leading)
+				})) {
 			return false;
 		}
 		let p = Props(node.props());

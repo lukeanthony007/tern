@@ -15901,10 +15901,17 @@ fn empty_replies_of_requests_that_only_called_tools_keep_the_work_run_whole() {
 	assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
 	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Thinking", "Bash", "Bash", "Bash"], "empty replies add no step");
+	assert_eq!(work_lines(&pane), ["Bash", "Bash", "Bash"], "empty replies add no step");
+	let body = pane
+		.el("r0.k0/body")
+		.expect("leading thought reads with its actions");
+	assert!(pane.shown(body));
+	assert!(pane.app.ui.text_content(body).contains("Reasoning."));
 	assert!(
-		pane.el("r0.k0/body").is_none_or(|body| !pane.shown(body)),
-		"tool steps remain accessible without opening their checkpoint's thinking"
+		pane
+			.app
+			.ui
+			.has_class(pane.el("r0").expect("thought reply"), "sf-work-inline")
 	);
 }
 
@@ -15921,14 +15928,7 @@ fn a_reply_interrupted_before_it_answered_keeps_the_work_run_whole() {
 		{"id": "r1.k0/head", "k": "text", "p": {"text": "Thought"}},
 		{"id": "r1.k0/body", "k": "md", "p": {"text": "Reasoning."}},
 	]});
-	let lines = [
-		vec!["Read it", "Find it", "Check it", "Grep it"],
-		vec!["Read it", "Find it", "Thinking", "Check it", "Grep it"],
-	];
-	for (kids, lines) in [json!([footer.clone()]), json!([thought, footer])]
-		.into_iter()
-		.zip(lines)
-	{
+	for (kids, has_thought) in [(json!([footer.clone()]), false), (json!([thought, footer]), true)] {
 		let mut pane = Pane::new();
 		pane.work = true;
 		pane.main(&[
@@ -15946,7 +15946,26 @@ fn a_reply_interrupted_before_it_answered_keeps_the_work_run_whole() {
 		assert!(folds(&pane, "r1"), "it folds with the run");
 		assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
 		show_work(&mut pane);
-		assert_eq!(work_lines(&pane), lines, "the footer adds no step, a thought is its own");
+		assert_eq!(
+			work_lines(&pane),
+			["Read it", "Find it", "Check it", "Grep it"],
+			"neither the footer nor leading thought adds a disclosure"
+		);
+		if has_thought {
+			let body = pane
+				.el("r1.k0/body")
+				.expect("interrupted reply's supplied thought");
+			assert!(pane.shown(body));
+			assert!(
+				pane
+					.app
+					.ui
+					.has_class(pane.el("r1").expect("thought reply"), "sf-work-inline")
+			);
+			let earlier = pane.app.ui.rect_now(work_line(&pane, "Read it")).raw();
+			let after = pane.app.ui.rect_now(work_line(&pane, "Check it")).raw();
+			assert!(after.x > earlier.x, "the second batch sits under the leading thought");
+		}
 	}
 }
 
@@ -16134,6 +16153,9 @@ fn thoughts_and_a_call_after_a_receipt_fold_with_it_under_one_head() {
 	pane.work = true;
 	pane.main(&[
 		json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
+		json!({"id": "before", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+			thought("before.t", "omp.thinking", "**Reviewing the receipt**\n\nKeep the supplied event context."),
+		]}),
 		receipt(
 			"r",
 			"UxSettings",
@@ -16154,7 +16176,7 @@ fn thoughts_and_a_call_after_a_receipt_fold_with_it_under_one_head() {
 	]);
 	assert_eq!(with_class(&pane, "sf-work-head").len(), 1, "the receipt and the work are one run");
 	assert!(work_lines(&pane).is_empty(), "the answer folds the whole completed run");
-	for id in ["r", "k", "t0"] {
+	for id in ["before", "r", "k", "t0"] {
 		assert!(folds(&pane, id), "{id} folds with its run");
 	}
 	assert!(
@@ -16164,6 +16186,29 @@ fn thoughts_and_a_call_after_a_receipt_fold_with_it_under_one_head() {
 			.has_class(pane.el("a").expect("drawn"), "sf-work"),
 		"the answer is no run's"
 	);
+	show_work(&mut pane);
+	pane.pass(FOLDED_MS);
+	assert_eq!(work_lines(&pane), ["UxSettings finished", "Check it"]);
+	for id in ["before.t/body", "k.t/body"] {
+		assert!(
+			pane.shown(
+				pane
+					.el(id)
+					.expect("leading event and action thoughts read inline")
+			)
+		);
+	}
+	let body = pane.el("before.t/body").expect("event context");
+	assert!(
+		pane
+			.app
+			.ui
+			.text_content(body)
+			.contains("Keep the supplied event context.")
+	);
+	for label in ["UxSettings finished", "Check it"] {
+		assert_eq!(var_num(&pane, work_line(&pane, label), "--sf-work-depth"), 2.0);
+	}
 }
 
 #[test]
@@ -16226,19 +16271,12 @@ fn folds(pane: &Pane, id: &str) -> bool {
 		.is_none_or(|el| ui.has_class(el, "sf-work") && ui.has_class(el, "sf-folded"))
 }
 
-/// Opens work, checkpoints and tool batches when testing an individual step.
+/// Opens work and tool batches when testing an individual step.
 /// Their collapse behavior is exercised separately, without this setup.
 fn show_work(pane: &mut Pane) {
 	for head in with_class(pane, "sf-work-head") {
 		if !pane.app.ui.has_class(head, "open") {
 			pane.click(head);
-			pane.sync();
-		}
-	}
-	for checkpoint in with_class(pane, "sf-work-checkpoint") {
-		if !pane.app.ui.has_class(checkpoint, "open") && !pane.app.ui.is_exiting(checkpoint) {
-			pane.app.ui.focus(checkpoint);
-			pane.key(stencil_ui::Key::Enter);
 			pane.sync();
 		}
 	}
@@ -17417,47 +17455,60 @@ fn the_thoughts_opening_the_answer_fold_with_the_run_and_intents_read_as_sentenc
 }
 
 #[test]
-fn with_thoughts_expanded_a_thought_reads_inline_its_first_step_marked_by_the_brain() {
-	let mut pane = Pane::new();
-	pane.work = true;
-	pane.thoughts = true;
-	let thought = json!({"id": "r0", "k": "col", "p": {"role": "omp.assistant"}, "c": [
-		{"id": "r0.k0", "k": "section", "p": {"role": "omp.thinking", "head": "r0.k0/head",
-			"collapsible": true, "collapsed": true, "took": 14_000}, "c": [
-			{"id": "r0.k0/head", "k": "text", "p": {"text": "Thought"}},
-			{"id": "r0.k0/body", "k": "md", "p": {
-				"text": "**Checking the cache**\n\n**Reading the config**"}},
-		]},
-	]});
-	pane.main(&[
-		json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
-		bash("t0", "Build it", "done"),
-		thought,
-		bash("t1", "Test it", "done"),
-		answer("a"),
-	]);
-	show_work(&mut pane);
-	let reply = pane.el("r0").expect("drawn");
-	assert_eq!(work_lines(&pane), ["Build it", "Test it"], "no line reads the thought");
-	let ui = &pane.app.ui;
-	assert!(
-		ui.has_class(reply, "sf-work-inline") && !ui.has_class(reply, "sf-folded"),
-		"it shows in place of a line"
-	);
-	let rail = pane.el("r0.k0/body").expect("drawn");
-	let steps: Vec<NodeId> = ui
-		.children(rail)
-		.iter()
-		.copied()
-		.filter(|&c| ui.has_class(c, "sf-step"))
-		.collect();
-	assert_eq!(steps.len(), 2);
-	let brain = |step: NodeId| {
-		ui.children(step)
+fn a_leading_thought_reads_inline_in_either_mode_with_every_step_open() {
+	for thoughts in [false, true] {
+		let mut pane = Pane::new();
+		pane.work = true;
+		pane.thoughts = thoughts;
+		pane.thought_lines = 1;
+		let detail = "The complete supplied explanation must remain visible. ".repeat(12);
+		let text = format!(
+			"**Checking the cache**\n\n{detail}\n\n**Reading the config**\n\nThe final supplied \
+			 paragraph."
+		);
+		pane.main(&[
+			json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
+			bash("t0", "Build it", "done"),
+			json!({"id": "r0", "k": "col", "p": {"role": "omp.assistant"}, "c": [
+				thought("r0.k0", "omp.thinking", &text),
+			]}),
+			bash("t1", "Test it", "done"),
+			answer("a"),
+		]);
+		assert!(pane.el("r0.k0/body").is_none(), "the outer fold still starts closed");
+		show_work(&mut pane);
+		pane.pass(FOLDED_MS);
+		let reply = pane.el("r0").expect("drawn");
+		assert_eq!(work_lines(&pane), ["Build it", "Test it"], "no synthetic Thinking line");
+		let ui = &pane.app.ui;
+		assert!(ui.has_class(reply, "sf-work-inline") && !ui.has_class(reply, "sf-folded"));
+		let rail = pane.el("r0.k0/body").expect("full supplied body");
+		let steps: Vec<NodeId> = ui
+			.children(rail)
 			.iter()
-			.any(|&c| ui.has_class(c, "sf-step-ic"))
-	};
-	assert!(brain(steps[0]) && !brain(steps[1]), "the brain marks the first step alone");
+			.copied()
+			.filter(|&c| ui.has_class(c, "sf-step"))
+			.collect();
+		assert_eq!(steps.len(), 2);
+		let brain = |step: NodeId| {
+			ui.children(step)
+				.iter()
+				.any(|&c| ui.has_class(c, "sf-step-ic"))
+		};
+		assert!(brain(steps[0]) && !brain(steps[1]), "one brain leads the full thought");
+		assert_eq!(open_steps(&pane, &["r0.k0/body"]), [true, true]);
+		let shown = ui.text_content(rail);
+		assert!(shown.contains(detail.trim_end()) && shown.contains("The final supplied paragraph."));
+		let body_box = pane.app.ui.rect(rail).raw();
+		let reply_box = pane.app.ui.rect(reply).raw();
+		assert!(body_box.h > 8.0 * pane.cell.h, "the text is not clipped to Thought lines");
+		assert!(body_box.bottom() <= reply_box.bottom() + 0.5, "the whole body fits its reply");
+		let action = work_line(&pane, "Test it");
+		assert_eq!(var_num(&pane, action, "--sf-work-depth"), 2.0);
+		assert!(pane.app.ui.rect(action).raw().y + 0.5 >= body_box.bottom());
+		let answer = pane.el("a.md").expect("reply remains separate");
+		assert!(!pane.app.ui.has_class(answer, "sf-work"));
+	}
 }
 
 #[test]
@@ -17465,6 +17516,7 @@ fn a_long_completed_thought_read_inline_folds_whole_with_its_outer_work() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.thoughts = true;
+	// No action follows: this thought-only run retains its existing inline mode.
 	let text = (0..8)
 		.map(|i| format!("I'm checking part {i} of the cache."))
 		.collect::<Vec<_>>()
@@ -17563,31 +17615,29 @@ fn a_chain_read_inline_is_one_rail_with_the_brain_on_its_first_step_shown() {
 }
 
 #[test]
-fn a_chain_opened_from_its_line_reads_as_one_rail() {
+fn opening_work_reads_the_whole_leading_chain_as_one_rail() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&[
 		json!({"id": "q", "k": "md", "p": {"text": "Why?"}}),
 		json!({"id": "r0", "k": "col", "p": {"role": "omp.assistant"}, "c": [
-			thought("r0.k0", "omp.thinking", "**Reading the config**\n\n**Checking the cache**"),
-			thought("r0.k1", "omp.thinking", "**Scoping the fix**"),
+			thought("r0.k0", "omp.thinking", "**Reading the config**\n\nThe first supplied detail.\n\n**Checking the cache**\n\nThe second supplied detail."),
+			thought("r0.k1", "omp.thinking", "**Scoping the fix**\n\nThe following section's supplied detail."),
 		]}),
 		bash("t0", "Build it", "done"),
 		answer("a"),
 	]);
 	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
-	pane.click(work_line(&pane, "Thinking"));
-	pane.sync();
-	pane.pass(FOLDED_MS);
+	assert_eq!(work_lines(&pane), ["Build it"], "no extra disclosure hides leading thoughts");
 	let [k0, k1] = ["r0.k0", "r0.k1"].map(|id| pane.el(id).expect("drawn"));
 	let [k0, k1] = [k0, k1].map(|el| pane.app.ui.rect(el).raw());
-	assert!(k1.h > 0.0, "the thoughts open under their line");
+	assert!(k1.h > 0.0, "opening work shows every successive thought");
 	assert_eq!(k1.y, k0.y + k0.h, "the second sits as the first's next step");
 	assert_eq!(
 		open_steps(&pane, &["r0.k0/body", "r0.k1/body"]),
-		[false, false, false],
-		"opening a historical rail shows its step titles without opening their details"
+		[true, true, true],
+		"every supplied detail reads without another disclosure"
 	);
 }
 
@@ -17787,7 +17837,7 @@ fn a_live_thought_stays_under_its_closed_work_head_even_with_thoughts_inline() {
 }
 
 #[test]
-fn an_opened_live_thought_a_call_follows_shows_whole_until_it_ends_and_folds_to_its_line() {
+fn an_opened_live_thought_a_call_follows_stays_inline_after_it_ends() {
 	let mut pane = live_thought_pane(false);
 	show_work(&mut pane);
 	pane.frame(json!([["add", "t1", "main", null, bash("t1", "Test it", "running")]]));
@@ -17803,8 +17853,15 @@ fn an_opened_live_thought_a_call_follows_shows_whole_until_it_ends_and_folds_to_
 	pane.sync();
 	pane.pass(FOLDED_MS);
 	let ui = &pane.app.ui;
-	assert!(ui.has_class(pane.el("r0").expect("drawn"), "sf-folded"), "it folds once it ended");
-	assert_eq!(work_lines(&pane), ["Build it", "Thinking", "Test it"]);
+	let reply = pane.el("r0").expect("drawn");
+	assert!(ui.has_class(reply, "sf-work-inline") && !ui.has_class(reply, "sf-folded"));
+	let body = pane
+		.el("r0.k0/body")
+		.expect("finished leading body remains visible");
+	assert!(pane.shown(body));
+	assert!(ui.text_content(body).contains("Checked."));
+	assert_eq!(work_lines(&pane), ["Build it", "Test it"]);
+	assert_eq!(var_num(&pane, work_line(&pane, "Test it"), "--sf-work-depth"), 2.0);
 	assert!(pane.shown(pane.el("u").expect("the running tool remains visible")));
 }
 
@@ -18332,29 +18389,35 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	pane.click(heads[0]);
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert!(work_lines(&pane).is_empty(), "the checkpoint holds the whole chain");
-	let checkpoint = with_class(&pane, "sf-work-checkpoint")[0];
+	assert_eq!(work_lines(&pane), ["Bash", "Read"], "leading thoughts have no extra disclosure");
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);
 		assert!(has("a", "sf-work"));
-		assert!(folds(&pane, "b"), "the chained reply folds with its step");
+		for id in ["a", "b"] {
+			assert!(has(id, "sf-work-inline"), "each supplied thought reply reads inline");
+			let body = pane
+				.el(&format!("{id}.k0/body"))
+				.expect("supplied thought body");
+			assert!(pane.shown(body));
+			assert!(ui.text_content(body).contains("Reasoning."));
+		}
 		for id in ["t", "t2"] {
-			assert!(folds(&pane, id), "the closed checkpoint holds its calls");
+			assert!(folds(&pane, id), "action details still start folded");
+			assert_eq!(
+				var_num(
+					&pane,
+					work_line(&pane, if id == "t" { "Bash" } else { "Read" }),
+					"--sf-work-depth"
+				),
+				2.0
+			);
 		}
 		for id in ["p1", "c", "p2"] {
 			assert!(!has(id, "sf-work"), "{id} is no work");
 		}
 	}
-	// A folded step mounts its first block as a lightweight stub and the
-	// others not at all until opened; opening the step draws its replies and
-	// marks their chained thoughts.
-	pane.click(checkpoint);
-	pane.sync();
-	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Thinking", "Bash", "Read"]);
-	pane.click(work_line(&pane, "Thinking"));
-	pane.sync();
+	// Opening work draws all supplied replies and marks their chained thoughts.
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);

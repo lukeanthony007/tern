@@ -331,7 +331,7 @@ impl Rail {
 			let open = picked
 				.and_then(|p| p.get(&i))
 				.copied()
-				.unwrap_or(hold || expanded || (current && i == newest && !seat.below));
+				.unwrap_or(hold || expanded || seat.leading || (current && i == newest && !seat.below));
 			ui.toggle_class(els.step, "sf-step-title", step.title);
 			show_open(ui, els, step, open, moves);
 		}
@@ -370,12 +370,18 @@ impl Rail {
 		changing(ui, el, moves);
 		mark(ui, el, seat);
 		let newest = self.steps.len().saturating_sub(1);
-		if !self.held
-			&& !self.open
-			&& picked.is_none_or(|p| !p.contains_key(&newest))
-			&& let (Some(els), Some(step)) = (self.els.get(newest), self.steps.get(newest))
-		{
-			show_open(ui, els, step, current && !seat.below, moves);
+		if !self.held && !self.open {
+			for (i, (els, step)) in self.els.iter().zip(&self.steps).enumerate() {
+				if picked.is_none_or(|p| !p.contains_key(&i)) {
+					show_open(
+						ui,
+						els,
+						step,
+						seat.leading || (current && i == newest && !seat.below),
+						moves,
+					);
+				}
+			}
 		}
 		if seat.above {
 			if let Some(ic) = self.ic {

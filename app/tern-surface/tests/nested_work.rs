@@ -24,20 +24,6 @@ fn labels(pane: &Pane) -> Vec<String> {
 		.collect()
 }
 
-fn checkpoint(pane: &Pane, text: &str) -> NodeId {
-	nodes(pane, ".sf-work-checkpoint")
-		.into_iter()
-		.find(|&el| pane.child_text(pane.child(el, "sf-work-row"), "sf-work-text") == text)
-		.expect("named checkpoint")
-}
-
-fn checkpoint_labels(pane: &Pane) -> Vec<String> {
-	nodes(pane, ".sf-work-checkpoint")
-		.into_iter()
-		.map(|el| pane.child_text(pane.child(el, "sf-work-row"), "sf-work-text"))
-		.collect()
-}
-
 fn thought(id: &str, text: &str) -> Value {
 	json!({"id": id, "k": "col", "p": {"role": "omp.assistant"}, "c": [
 		{"id": format!("{id}.thought"), "k": "section", "p": {
@@ -130,95 +116,91 @@ fn outer_work_folds_between_messages_and_batches_open_independently_of_tool_deta
 }
 
 #[test]
-fn checkpoints_keep_thinking_batches_and_tool_details_independent() {
+fn leading_thoughts_show_whole_before_independent_batches_and_tool_details() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&[
-		thought("first", "**Checking files**\n\nRead the supplied files."),
+		thought(
+			"first",
+			"**Checking files**\n\nRead the supplied files.\n\n**Comparing results**\n\nKeep every \
+			 detail.",
+		),
 		tool("a", "read", "done"),
 		tool("b", "read", "done"),
-		thought("second", "**Checking symbols**"),
+		thought("second", "**Checking symbols**\n\nInspect the remaining symbols."),
 		tool("c", "read", "done"),
 		tool("failed", "bash", "error"),
 		message("answer", "All checked."),
 	]);
-	assert!(checkpoint_labels(&pane).is_empty(), "closed work mounts no checkpoint children");
-	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
-	assert_eq!(checkpoint_labels(&pane), ["Checking files", "Checking symbols"]);
-	assert!(labels(&pane).is_empty(), "opening work lists checkpoints, not thought timers");
-	let first = checkpoint(&pane, "Checking files");
-	let second = checkpoint(&pane, "Checking symbols");
-	pane.toggle_nested_work(first);
-	assert_eq!(labels(&pane), ["Thinking", "Read 2 files"]);
-	assert!(pane.el("first.body").is_none(), "checkpoint thinking starts collapsed");
-	assert!(pane.el("a.output").is_none(), "tool details start collapsed too");
-	let thinking = row(&pane, "Thinking");
-	pane.toggle_nested_work(thinking);
-	assert!(pane.shown(pane.el("first.body").expect("supplied thought body")));
-	let batch = row(&pane, "Read 2 files");
-	let checkpoint_x = pane.app.ui.rect_now(first).raw().x;
-	let thinking_x = pane.app.ui.rect_now(thinking).raw().x;
-	let batch_x = pane.app.ui.rect_now(batch).raw().x;
+	assert!(pane.el("first.body").is_none(), "closed work mounts no thought bodies");
+	let head = nodes(&pane, ".sf-work-head")[0];
+	pane.toggle_nested_work(head);
 	assert!(
-		thinking_x > checkpoint_x && batch_x > checkpoint_x,
-		"thinking and actions share a parent"
+		nodes(&pane, ".sf-work-checkpoint").is_empty(),
+		"no named layer separates text from actions"
+	);
+	assert_eq!(labels(&pane), ["Read 2 files", "Inspect c", "Inspect failed"]);
+	for id in ["first", "second"] {
+		let el = pane.el(id).expect("leading thought mounted");
+		assert!(pane.app.ui.has_class(el, "sf-work-inline"));
+		assert!(!pane.app.ui.has_class(el, "sf-work-line"));
+		assert!(pane.shown(pane.el(&format!("{id}.body")).expect("full supplied body")));
+	}
+	let body = pane.el("first.body").expect("first body");
+	let text = pane.app.ui.text_content(body);
+	assert!(text.contains("Read the supplied files.") && text.contains("Keep every detail."));
+	let steps = nodes(&pane, "[data-id='first.body'] .sf-step");
+	assert_eq!(steps.len(), 2);
+	assert!(
+		steps
+			.iter()
+			.all(|&step| pane.app.ui.has_class(step, "sf-step-open"))
+	);
+	let batch = row(&pane, "Read 2 files");
+	let first = pane.el("first").expect("first thought");
+	let second = pane.el("second").expect("second thought");
+	let first_box = pane.app.ui.rect_now(first).raw();
+	let batch_box = pane.app.ui.rect_now(batch).raw();
+	let second_box = pane.app.ui.rect_now(second).raw();
+	assert!(batch_box.x > first_box.x, "actions are gently indented under their thought");
+	assert!(batch_box.y + 0.5 >= first_box.bottom() && second_box.y + 0.5 >= batch_box.bottom());
+	assert!(pane.el("a.output").is_none(), "inline thoughts open no tool details");
+	pane.toggle_nested_work(batch);
+	assert!(pane.app.ui.rect_now(row(&pane, "Inspect a")).raw().x > batch_box.x);
+	pane.toggle_nested_work(row(&pane, "Inspect a"));
+	pane.toggle_nested_work(row(&pane, "Inspect c"));
+	assert!(pane.shown(pane.el("a.output").expect("first detail opened")));
+	assert!(pane.shown(pane.el("c.output").expect("other thought's action opened")));
+	pane.toggle_nested_work(batch);
+	assert_eq!(labels(&pane), ["Read 2 files", "Inspect c", "Inspect failed"]);
+	assert!(pane.shown(pane.el("c.output").expect("sibling detail stays open")));
+	pane.toggle_nested_work(batch);
+	assert!(pane.shown(pane.el("a.output").expect("batch retains detail choice")));
+	pane.toggle_nested_work(head);
+	assert!(labels(&pane).is_empty());
+	assert!(pane.el("first.body").is_none_or(|el| !pane.shown(el)));
+	pane.toggle_nested_work(head);
+	assert!(pane.shown(pane.el("first.body").expect("opening restores the thought")));
+	assert!(
+		pane.shown(
+			pane
+				.el("a.output")
+				.expect("outer fold retains detail choice")
+		)
 	);
 	pane.toggle_nested_work(batch);
-	assert!(pane.app.ui.rect_now(row(&pane, "Inspect a")).raw().x > batch_x);
-	pane.toggle_nested_work(row(&pane, "Inspect a"));
-	pane.toggle_nested_work(thinking);
-	assert!(pane.el("first.body").is_none_or(|el| !pane.shown(el)));
-	assert!(
-		pane.shown(
-			pane
-				.el("a.output")
-				.expect("folding thinking leaves tool details open")
-		)
-	);
-	pane.toggle_nested_work(second);
-	assert!(labels(&pane).ends_with(&[
-		"Thinking".into(),
-		"Inspect c".into(),
-		"Inspect failed".into()
-	]));
-	assert!(pane.el("second.body").is_none(), "opening another checkpoint exposes no thinking");
-	pane.toggle_nested_work(first);
-	assert_eq!(labels(&pane), ["Thinking", "Inspect c", "Inspect failed"]);
-	assert!(pane.el("a.output").is_none_or(|el| !pane.shown(el)));
-	pane.toggle_nested_work(first);
-	assert!(
-		pane.shown(
-			pane
-				.el("a.output")
-				.expect("tool choice survives checkpoint fold")
-		)
-	);
-	assert!(
-		pane.el("first.body").is_none_or(|el| !pane.shown(el)),
-		"thinking's closed choice survives"
-	);
-	pane.toggle_nested_work(first);
-	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
+	pane.toggle_nested_work(head);
 	pane.frame(json!([["reveal", "b", "start"]]));
 	settle(&mut pane);
+	assert!(pane.shown(pane.el("b.output").expect("reveal opens run and batch")));
 	assert!(
 		pane.shown(
 			pane
-				.el("b.output")
-				.expect("reveal opens run, checkpoint and batch")
+				.el("first.body")
+				.expect("leading thought follows outer disclosure")
 		)
 	);
-	assert!(
-		pane.el("first.body").is_none_or(|el| !pane.shown(el)),
-		"revealing a tool opens no thinking"
-	);
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Checking symbols"), "open"),
-		"sibling choice survives"
-	);
+	assert!(pane.shown(pane.el("c.output").expect("sibling detail choice survives")));
 	assert!(
 		pane.shown(
 			pane
@@ -229,10 +211,10 @@ fn checkpoints_keep_thinking_batches_and_tool_details_independent() {
 }
 
 #[test]
-fn adjacent_supplied_thoughts_cross_hidden_and_annotation_boundaries_as_one_checkpoint() {
+fn adjacent_supplied_thoughts_cross_hidden_and_annotation_boundaries_inline() {
 	let mut pane = Pane::new();
 	pane.work = true;
-	let mut hidden = thought("hidden", "**Not a visible checkpoint**");
+	let mut hidden = thought("hidden", "**Not a visible thought**");
 	hidden["p"]["hidden"] = json!(true);
 	pane.main(&[
 		thought("first", "# Reviewing supplied files\n\nThe supplied summary."),
@@ -248,41 +230,54 @@ fn adjacent_supplied_thoughts_cross_hidden_and_annotation_boundaries_as_one_chec
 		message("answer", "Reviewed."),
 	]);
 	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
-	assert_eq!(checkpoint_labels(&pane), ["Reviewing supplied files"]);
-	assert!(labels(&pane).is_empty());
-	pane.toggle_nested_work(checkpoint(&pane, "Reviewing supplied files"));
-	assert_eq!(labels(&pane), ["Thinking", "Read 2 files"]);
-	let thinking = row(&pane, "Thinking");
-	assert_eq!(
-		pane.child_text(pane.child(thinking, "sf-work-row"), "sf-work-time"),
-		"2 thoughts · 2.0s"
-	);
-	pane.toggle_nested_work(thinking);
-	for id in ["first.body", "more.body"] {
-		assert!(pane.shown(pane.el(id).expect("the supplied chain opens together")));
+	assert_eq!(labels(&pane), ["Read 2 files"]);
+	for (id, supplied) in
+		[("first.body", "The supplied summary."), ("more.body", "Checking the same files")]
+	{
+		let body = pane.el(id).expect("the supplied chain opens together");
+		assert!(pane.shown(body));
+		assert!(pane.app.ui.text_content(body).contains(supplied), "every supplied section reads");
 	}
+	let first = pane
+		.app
+		.ui
+		.rect_now(pane.el("first.body").expect("first body"))
+		.raw();
+	let more = pane
+		.app
+		.ui
+		.rect_now(pane.el("more.body").expect("following body"))
+		.raw();
+	let batch = pane.app.ui.rect_now(row(&pane, "Read 2 files")).raw();
+	assert!(
+		more.y + 0.5 >= first.bottom() && batch.y + 0.5 >= more.bottom(),
+		"source order stays intact"
+	);
 	assert!(pane.el("hidden.body").is_none_or(|el| !pane.shown(el)), "hidden source stays hidden");
 	assert!(pane.el("a.output").is_none(), "thinking opens no tool output");
 }
 
 #[test]
-fn checkpoint_titles_fall_back_to_the_first_tools_intent_and_trailing_thoughts_stay_direct() {
+fn plain_leading_text_reads_whole_and_trailing_thoughts_keep_their_disclosure() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&[
-		thought("first", "A supplied summary without a heading."),
+		thought("first", "A supplied summary without a heading.\n\nEvery paragraph remains visible."),
 		tool("a", "read", "done"),
 		thought("tail", "**No following action**"),
 		thought("tail.more", "One more supplied section."),
 		message("answer", "Done."),
 	]);
 	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
-	assert_eq!(
-		checkpoint_labels(&pane),
-		["Inspect a"],
-		"plain thought text is not invented into a title"
-	);
-	assert_eq!(labels(&pane), ["Thinking"], "the trailing chain is directly accessible");
+	assert_eq!(labels(&pane), ["Inspect a", "Thinking"]);
+	let first = pane
+		.el("first.body")
+		.expect("plain leading text reads without a made-up title");
+	assert!(pane.shown(first));
+	let text = pane.app.ui.text_content(first);
+	assert!(text.contains("A supplied summary without a heading."));
+	assert!(text.contains("Every paragraph remains visible."));
+	assert!(pane.el("tail.body").is_none_or(|el| !pane.shown(el)));
 	let thinking = row(&pane, "Thinking");
 	assert_eq!(
 		pane.child_text(pane.child(thinking, "sf-work-row"), "sf-work-time"),
@@ -292,17 +287,43 @@ fn checkpoint_titles_fall_back_to_the_first_tools_intent_and_trailing_thoughts_s
 	for id in ["tail.body", "tail.more.body"] {
 		assert!(pane.shown(pane.el(id).expect("trailing thought chain opens together")));
 	}
-	assert!(pane.el("first.body").is_none(), "the checkpoint remains independent");
+	pane.toggle_nested_work(thinking);
+	assert!(!pane.app.ui.has_class(thinking, "open"));
+	// The second reply leaves the window before the lead's exit finishes.
+	pane.pass(300.0);
+	for id in ["tail", "tail.more", "tail.body", "tail.more.body"] {
+		assert!(pane.el(id).is_none_or(|el| !pane.shown(el)), "{id} folds with its chain");
+	}
+	assert!(pane.shown(first), "folding the trailing chain leaves leading text visible");
+	assert!(pane.el("a.output").is_none(), "thoughts open no action details");
+}
+
+#[test]
+fn a_leading_thought_without_a_body_invents_no_text() {
+	let mut pane = Pane::new();
+	pane.work = true;
+	let mut empty = thought("empty", "");
+	empty["c"][0]["c"]
+		.as_array_mut()
+		.expect("thought children")
+		.truncate(1);
+	pane.main(&[empty, tool("a", "read", "done"), message("answer", "Done.")]);
+	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
+	assert_eq!(labels(&pane), ["Inspect a"], "no synthetic Thinking row");
+	assert!(pane.el("empty.body").is_none(), "no body is manufactured");
+	assert!(nodes(&pane, ".sf-step").is_empty(), "no thought text is invented");
+	pane.toggle_nested_work(row(&pane, "Inspect a"));
 	assert!(
-		!pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Inspect a"), "open")
+		pane.shown(
+			pane
+				.el("a.output")
+				.expect("the action is still inspectable")
+		)
 	);
 }
 
 #[test]
-fn folded_parents_count_failures_without_exposing_their_details() {
+fn the_outer_fold_counts_failures_without_exposing_their_details() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	let mut failed = tool("failed.a", "read", "error");
@@ -320,14 +341,21 @@ fn folded_parents_count_failures_without_exposing_their_details() {
 	assert_eq!(pane.child_text(head, "sf-work-failures"), "3 failed");
 	assert!(labels(&pane).is_empty());
 	pane.toggle_nested_work(head);
-	let first = checkpoint(&pane, "Inspecting files");
-	let second = checkpoint(&pane, "Updating files");
-	assert_eq!(pane.child_text(pane.child(first, "sf-work-row"), "sf-work-failures"), "2 failed");
-	assert_eq!(pane.child_text(pane.child(second, "sf-work-row"), "sf-work-failures"), "1 failed");
-	assert_eq!(pane.child_text(pane.child(first, "sf-work-row"), "sf-work-meta"), "3 calls · 3.0s");
-	assert!(labels(&pane).is_empty(), "failure summaries do not force open their checkpoints");
-	pane.toggle_nested_work(first);
-	assert_eq!(labels(&pane), ["Thinking", "Inspect failed.a", "Inspect ok", "Inspect failed.b"]);
+	assert_eq!(labels(&pane), [
+		"Inspect failed.a",
+		"Inspect ok",
+		"Inspect failed.b",
+		"Inspect failed.c"
+	]);
+	for id in ["first.body", "second.body"] {
+		assert!(
+			pane.shown(
+				pane
+					.el(id)
+					.expect("leading text reads before failed actions")
+			)
+		);
+	}
 	assert!(pane.el("failed.a.output").is_none(), "failure details still need their own disclosure");
 	pane.toggle_nested_work(row(&pane, "Inspect failed.a"));
 	assert!(
@@ -337,7 +365,7 @@ fn folded_parents_count_failures_without_exposing_their_details() {
 				.expect("the failed output remains inspectable")
 		)
 	);
-	pane.toggle_nested_work(first);
+	pane.toggle_nested_work(head);
 	assert_eq!(
 		pane.child_text(head, "sf-work-failures"),
 		"3 failed",
@@ -350,98 +378,96 @@ fn folded_parents_count_failures_without_exposing_their_details() {
 		"2 failed",
 		"the closed run reflects the latest status"
 	);
-	let first = checkpoint(&pane, "Inspecting files");
-	assert_eq!(pane.child_text(pane.child(first, "sf-work-row"), "sf-work-failures"), "1 failed");
-	assert!(!pane.app.ui.has_class(first, "open"), "count updates keep manual folds closed");
+	assert!(!pane.app.ui.has_class(head, "open"), "count updates keep the manual fold closed");
+	assert!(labels(&pane).is_empty(), "status updates expose no failed details");
+	pane.toggle_nested_work(head);
+	assert!(
+		pane.shown(
+			pane
+				.el("failed.a.output")
+				.expect("inspected failure choice survives")
+		)
+	);
 }
 
 #[test]
-fn live_checkpoints_follow_work_until_a_manual_choice_overrides_them() {
+fn live_actions_keep_their_leading_text_and_manual_detail_choices() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&[thought("first", "**Inspecting files**"), tool("a", "read", "running")]);
-	assert!(checkpoint_labels(&pane).is_empty(), "live work also starts behind the outer head");
-	pane.toggle_nested_work(nodes(&pane, ".sf-work-head")[0]);
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Inspecting files"), "open")
-	);
-	assert_eq!(labels(&pane), ["Thinking"], "the live tool is shown whole, not as a completed line");
+	assert!(pane.el("first.body").is_none(), "live work starts behind the outer head");
+	let head = nodes(&pane, ".sf-work-head")[0];
+	pane.toggle_nested_work(head);
+	assert!(labels(&pane).is_empty(), "the live tool shows whole, not as a completed line");
 	assert!(pane.shown(pane.el("a").expect("the current action is visible")));
-	assert!(pane.el("first.body").is_none(), "live checkpoints do not auto-expand thinking");
+	assert!(
+		pane.shown(
+			pane
+				.el("first.body")
+				.expect("leading text is immediately visible")
+		)
+	);
 	pane.frame(json!([
 		["set", "a", {"status": "done"}],
 		["add", "second", "main", null, thought("second", "**Updating files**")],
 		["add", "b", "main", null, tool("b", "edit", "running")],
 	]));
 	settle(&mut pane);
-	assert!(
-		!pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Inspecting files"), "open"),
-		"moving on folds untouched work"
-	);
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Updating files"), "open"),
-		"the new current checkpoint opens"
-	);
-	pane.toggle_nested_work(checkpoint(&pane, "Inspecting files"));
-	pane.toggle_nested_work(checkpoint(&pane, "Updating files"));
+	assert_eq!(labels(&pane), ["Inspect a"]);
+	for id in ["first.body", "second.body"] {
+		assert!(pane.shown(pane.el(id).expect("moving on keeps every leading thought")));
+	}
+	pane.toggle_nested_work(row(&pane, "Inspect a"));
 	pane.frame(json!([
 		["set", "b", {"status": "done"}],
 		["add", "third", "main", null, thought("third", "**Checking results**")],
 		["add", "c", "main", null, tool("c", "bash", "running")],
 	]));
 	settle(&mut pane);
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Inspecting files"), "open"),
-		"manual open survives moving on"
-	);
-	assert!(
-		!pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Updating files"), "open"),
-		"manual close survives moving on"
-	);
-	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Checking results"), "open")
-	);
+	assert_eq!(labels(&pane), ["Inspect a", "Inspect b"]);
+	assert!(pane.shown(pane.el("a.output").expect("manual open survives moving on")));
+	assert!(pane.el("b.output").is_none(), "untouched action details stay closed");
+	pane.toggle_nested_work(row(&pane, "Inspect b"));
+	pane.toggle_nested_work(row(&pane, "Inspect b"));
 	pane.frame(json!([
 		["set", "c", {"status": "done"}],
 		["add", "answer", "main", null, message("answer", "Done.")],
 	]));
 	settle(&mut pane);
+	assert_eq!(labels(&pane), ["Inspect a", "Inspect b", "Inspect c"]);
 	assert!(
-		!pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Checking results"), "open"),
-		"finishing folds an untouched live checkpoint"
+		pane.shown(
+			pane
+				.el("a.output")
+				.expect("finishing preserves manual open")
+		)
 	);
+	assert!(pane.el("b.output").is_none_or(|el| !pane.shown(el)), "manual close survives");
 	assert!(
-		pane
-			.app
-			.ui
-			.has_class(checkpoint(&pane, "Inspecting files"), "open"),
-		"finishing keeps manual choices"
+		pane.shown(
+			pane
+				.el("third.body")
+				.expect("finished leading text remains visible")
+		)
 	);
+	pane.toggle_nested_work(head);
+	pane.frame(json!([["set", "c", {"status": "error"}]]));
+	settle(&mut pane);
+	assert!(labels(&pane).is_empty(), "updates respect the closed outer fold");
+	assert!(pane.el("third.body").is_none_or(|el| !pane.shown(el)));
+	pane.toggle_nested_work(head);
+	assert!(
+		pane.shown(
+			pane
+				.el("a.output")
+				.expect("reopening restores the chosen detail")
+		)
+	);
+	assert!(pane.el("b.output").is_none_or(|el| !pane.shown(el)));
 }
 
 #[test]
-fn revealing_a_following_thought_opens_its_checkpoint_and_whole_thinking_chain() {
+fn revealing_a_following_thought_opens_the_outer_work_and_whole_chain() {
 	let mut pane = Pane::new();
 	pane.work = true;
 	pane.main(&[
@@ -456,8 +482,9 @@ fn revealing_a_following_thought_opens_its_checkpoint_and_whole_thinking_chain()
 		pane
 			.app
 			.ui
-			.has_class(checkpoint(&pane, "Inspecting files"), "open")
+			.has_class(nodes(&pane, ".sf-work-head")[0], "open")
 	);
+	assert_eq!(labels(&pane), ["Inspect a"], "revealing a thought adds no synthetic disclosure");
 	for id in ["first.body", "more.body"] {
 		assert!(
 			pane.shown(
