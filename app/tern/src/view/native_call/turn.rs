@@ -409,17 +409,11 @@ impl Reply {
 		{
 			return Ok(None);
 		}
-		let mut text = String::new();
-		for prose in tern_surface::view::read_prose(doc, answer) {
-			if !text.is_empty() {
-				text.push_str("\n\n");
-			}
-			text.push_str(prose.text().trim());
-		}
 		self.finished = true;
-		if text.is_empty() {
-			return Err(String::from("The chat finished without a spoken reply."));
-		}
+		// A visual-only answer finishes the turn and returns the call to
+		// listening. Missing assistant content is still an error.
+		let text = tern_surface::view::spoken_reply(doc, answer)
+			.ok_or("The chat finished without a spoken reply.")?;
 		Ok(Some(text))
 	}
 }
@@ -527,9 +521,19 @@ mod tests {
 		assert_eq!(reply.poll(chat.surface(), Some(State::Working), 4).unwrap(), None);
 		assert_eq!(
 			reply.poll(chat.surface(), Some(State::Done), 5).unwrap(),
-			Some(String::from("**The answer.**"))
+			Some(String::from("The answer."))
 		);
 		assert!(reply.poll(chat.surface(), Some(State::Done), 5).is_err(), "never play twice");
+	}
+
+	#[test]
+	fn finished_diagrams_return_to_listening_without_speaking_the_source() {
+		let mut chat = Chat::new();
+		let mut reply = chat.reply();
+		chat.add(message("user", "omp.user", "Spoken question"));
+		chat.add(message("answer", "omp.assistant", "```mermaid\ngraph LR\nA --> B\n```"));
+		assert_eq!(reply.poll(chat.surface(), Some(State::Done), 5).unwrap(), Some(String::new()));
+		assert!(reply.poll(chat.surface(), Some(State::Done), 5).is_err());
 	}
 
 	#[test]

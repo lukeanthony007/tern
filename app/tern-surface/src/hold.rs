@@ -74,15 +74,14 @@ pub struct Hold {
 }
 
 /// What a row does.
-#[derive(Clone)]
 enum Choice {
 	/// Runs the program's action `act` on node `id`, as a click on it does.
 	Act { id: String, act: String },
 	/// Puts the text on the clipboard.
 	Copy(String),
-	/// Reads the reply's visible plain text.
+	/// The spoken prose, distinct from the selectable preview.
 	#[cfg(any(desktop, target_os = "android"))]
-	ReadAloud,
+	ReadAloud(String),
 	/// Opens the file or address.
 	Open(String),
 	/// Shows the file in the host's file browser.
@@ -544,12 +543,15 @@ fn turn(cx: &Cx<'_>, doc: &Document, node: &Node, user: bool) -> Menu {
 	}
 	let lift = Lift { blocks, class: user.then_some("user") };
 	#[cfg(any(desktop, target_os = "android"))]
-	if !user && !lift.blocks.is_empty() {
+	if !user
+		&& let Some(text) = view::spoken_reply(doc, node)
+		&& !text.is_empty()
+	{
 		let at = rows
 			.iter()
 			.position(|r| matches!(&r.choice, Choice::Act { act, .. } if act == "copy-answer"))
 			.map_or(0, |i| i + 1);
-		rows.insert(at, row(Icon::Volume, &tr!("hold.read_message"), None, Choice::ReadAloud));
+		rows.insert(at, row(Icon::Volume, &tr!("hold.read_message"), None, Choice::ReadAloud(text)));
 	}
 	(node.id().to_owned(), lift, Some(head), rows, usage)
 }
@@ -838,10 +840,11 @@ fn choose(st: &mut State, ui: &mut UiDocument, i: usize) {
 	let Some(hold) = st.chrome.hold.as_mut() else {
 		return;
 	};
-	let Some(choice) = hold.choices.get(i).cloned() else {
+	if i >= hold.choices.len() {
 		return;
-	};
-	match choice {
+	}
+	// Every choice either closes the menu or replaces it with the selection.
+	match hold.choices.swap_remove(i) {
 		Choice::Act { id, act } => {
 			view::commit_composition(st, ui);
 			view::queue_act(st, &id, None, &act, stencil_ui::Modifiers::default());
@@ -863,9 +866,8 @@ fn choose(st: &mut State, ui: &mut UiDocument, i: usize) {
 			st.out.push(Output::Haptic(Haptic::Light));
 		},
 		#[cfg(any(desktop, target_os = "android"))]
-		Choice::ReadAloud => {
-			st.out
-				.push(Output::ReadAloud(std::mem::take(&mut hold.text)));
+		Choice::ReadAloud(text) => {
+			st.out.push(Output::ReadAloud(text));
 			st.out.push(Output::Haptic(Haptic::Selection));
 		},
 		Choice::Open(target) => st

@@ -75,7 +75,8 @@ fn phone_reply_hold_reads_visible_plain_text_and_preserves_program_actions() {
 		pane.app.ui.add_class(root, "tn-phone");
 		pane.app.ui.set_viewport(390.0, 844.0, 1.0);
 		let mut reply = json!({"id":"reply","k":"col","p":{"role":"omp.assistant"},"c":[
-			{"id":"first","k":"md","p":{"text":"**Visible answer** with [a link](https://example.com)."}},
+			{"id":"first","k":"md","p":{"text":"**Visible answer** for `Widget` with [a link](https://example.com)."}},
+			{"id":"mixed","k":"md","p":{"text":"Before code.\n\n```rust\nlet answer = 42;\n```\n\nBetween blocks.\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nAfter diagram."}},
 			{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
 			{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
 			{"id":"empty","k":"md","p":{"text":" \n\t "}},
@@ -134,7 +135,11 @@ fn phone_reply_hold_reads_visible_plain_text_and_preserves_program_actions() {
 		assert_eq!(
 			pane.view.take(),
 			[
-				Output::ReadAloud("Visible answer with a link.\n\nLast paragraph.".into()),
+				Output::ReadAloud(
+					"Visible answer for Widget with a link.\n\nBefore code.\n\nBetween \
+					 blocks.\n\nAfter diagram.\n\nLast paragraph."
+						.into()
+				),
 				Output::Haptic(tern_surface::Haptic::Selection),
 			],
 			"{source}"
@@ -163,6 +168,32 @@ fn phone_reply_hold_reads_visible_plain_text_and_preserves_program_actions() {
 				json!({"ev":"action","id":"reply","act":"retry-turn","sf":"s1"})
 			]);
 		}
+		if source == "neither" {
+			let rows = open_phone_reply_hold(&mut pane, "first");
+			pane.view.take();
+			let at = pane.app.ui.rect(*rows.last().unwrap()).raw().center();
+			pane.tap_at(at);
+			pane.sync();
+			let text = all(&pane, ".sf-hold-text")[0];
+			assert!(
+				pane.app.ui.text_content(text).contains("let answer = 42;"),
+				"Select text keeps code omitted from narration"
+			);
+			// Start on the first line of text, not the rounded card's padding.
+			pane.pass(600.0);
+			let r = pane.app.ui.rect(text).raw();
+			drag_select(&mut pane, r.origin() + 20.0, r.max() - 20.0);
+			let selected = stencil_ui::input::selection_text(&pane.app.ui);
+			assert!(selected.contains("let answer = 42;"), "selected: {selected:?}, {r:?}");
+			assert!(
+				pane
+					.view
+					.take()
+					.iter()
+					.all(|out| matches!(out, Output::Haptic(_))),
+				"selecting text never reads"
+			);
+		}
 	}
 }
 
@@ -184,6 +215,18 @@ fn phone_hold_does_not_offer_reading_for_nonreply_or_empty_prose() {
 		(
 			"omp.assistant",
 			json!([
+				{"id":"body","k":"md","p":{"text":"```rust\nlet answer = 42;\n```"}}
+			]),
+		),
+		(
+			"omp.assistant",
+			json!([
+				{"id":"body","k":"md","p":{"text":"```mermaid\nflowchart LR\nA --> B\n```"}}
+			]),
+		),
+		(
+			"omp.assistant",
+			json!([
 				{"id":"body","k":"text","p":{"text":"Hold here"}},
 				{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
 				{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
@@ -198,13 +241,24 @@ fn phone_hold_does_not_offer_reading_for_nonreply_or_empty_prose() {
 		pane.main(&[json!({"id":"reply","k":"col","p":{"role":role,"actions":{"hold":[
 			{"id":"copy-answer","label":"Copy reply","icon":"copy"}
 		]}},"c":content})]);
-		open_phone_reply_hold(&mut pane, "body");
-		assert!(
-			all(&pane, ".sf-hold-label")
-				.into_iter()
-				.all(|el| pane.app.ui.text_content(el) != "Read message"),
-			"{role}"
-		);
+		let reply = pane.el("reply").unwrap();
+		pane.app.ui.set_style(reply, "padding:16px");
+		pane.sync();
+		let r = pane.app.ui.rect(reply).raw();
+		// Hold the turn's padding, not a fence's own Copy code menu.
+		let at = r.origin() + 4.0;
+		pane.hold_at(at);
+		pane.lift(at);
+		pane.sync();
+		pane.pass(600.0);
+		let labels = all(&pane, ".sf-hold-label")
+			.into_iter()
+			.map(|el| pane.app.ui.text_content(el))
+			.collect::<Vec<_>>();
+		assert!(!labels.iter().any(|label| label == "Read message"), "{role}");
+		if role == "omp.assistant" {
+			assert_eq!(labels, ["Copy reply", "Select text…"]);
+		}
 		assert!(
 			pane
 				.view
@@ -233,7 +287,7 @@ fn click_reply_action(pane: &mut Pane, action: stencil_ui::NodeId) {
 fn read_aloud_footer_reads_only_visible_answer_markdown_and_preserves_copy() {
 	let mut pane = Pane::new();
 	pane.main(&[json!({"id":"reply","k":"col","p":{"role":"omp.assistant"},"c":[
-		{"id":"first","k":"md","p":{"text":"  **Visible answer**"}},
+		{"id":"first","k":"md","p":{"text":"  **Visible answer** for `Widget` with [a link](https://example.com)."}},
 		{"id":"thought","k":"md","p":{"role":"omp.thinking","text":"Private reasoning"}},
 		{"id":"hidden","k":"md","p":{"hidden":true,"text":"Hidden answer"}},
 		{"id":"tool","k":"tool","p":{"name":"bash","title":"Tool material"},"c":[
@@ -242,7 +296,8 @@ fn read_aloud_footer_reads_only_visible_answer_markdown_and_preserves_copy() {
 		{"id":"wrapped","k":"col","c":[
 			{"id":"nested","k":"md","p":{"text":"Not answer markdown"}}
 		]},
-		{"id":"last","k":"md","p":{"text":"```rust\nlet answer = 42;\n```\n"}},
+		{"id":"mixed","k":"md","p":{"text":"Before code.\n\n```rust\nlet answer = 42;\n```\n\nBetween blocks.\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nAfter diagram."}},
+		{"id":"last","k":"md","p":{"text":"Last paragraph."}},
 		{"id":"footer","k":"row","p":{"role":"omp.turn.usage"},"c":[
 			{"id":"copy","k":"icon","p":{"role":"omp.turn.copy","name":"copy","actions":{"click":"copy-answer"}}},
 			{"id":"usage","k":"text","p":{"text":"Usage: 100 tokens"}}
@@ -253,7 +308,9 @@ fn read_aloud_footer_reads_only_visible_answer_markdown_and_preserves_copy() {
 	assert_eq!(pane.app.ui.parent(speaker), pane.app.ui.parent(pane.el("copy").unwrap()));
 	click_reply_action(&mut pane, speaker);
 	assert_eq!(pane.view.take(), [Output::ReadAloud(
-		"**Visible answer**\n\n```rust\nlet answer = 42;\n```".into()
+		"Visible answer for Widget with a link.\n\nBefore code.\n\nBetween blocks.\n\nAfter \
+		 diagram.\n\nLast paragraph."
+			.into()
 	)]);
 	pane.frame(json!([["set", "first", {"text":"Updated answer"}]]));
 	pane.sync();
@@ -261,7 +318,8 @@ fn read_aloud_footer_reads_only_visible_answer_markdown_and_preserves_copy() {
 	assert_eq!(all(&pane, "[data-role='omp.turn.read']"), [speaker]);
 	click_reply_action(&mut pane, speaker);
 	assert_eq!(pane.view.take(), [Output::ReadAloud(
-		"Updated answer\n\n```rust\nlet answer = 42;\n```".into()
+		"Updated answer\n\nBefore code.\n\nBetween blocks.\n\nAfter diagram.\n\nLast paragraph."
+			.into()
 	)]);
 	let copy = pane.el("copy").unwrap();
 	click_reply_action(&mut pane, copy);

@@ -154,6 +154,7 @@ mod keyed;
 mod lifecycle;
 mod motion;
 mod queries;
+mod speech;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -177,6 +178,7 @@ pub use self::{
 	editing::{Attachment, AttachmentKind, Draft, LocalDraft, commit_composition},
 	isolate::isolating,
 	queries::DoubleLeft,
+	speech::spoken_reply,
 	state::Nodes,
 };
 
@@ -816,8 +818,8 @@ pub enum Output {
 	/// Hosts opt in with [`View::set_native_call`]; keyboard input never emits
 	/// it.
 	Call,
-	/// Read an assistant reply after an explicit press: original Markdown from
-	/// the desktop footer, visible plain text from the phone hold menu.
+	/// Read an assistant reply's prose after an explicit press, without
+	/// Markdown syntax, code blocks or figures.
 	#[cfg(any(desktop, target_os = "android"))]
 	ReadAloud(String),
 	/// Put `text` on the clipboard (the `copy` action).

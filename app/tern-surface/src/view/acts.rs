@@ -59,22 +59,11 @@ pub(super) fn resolve_acts(cx: &mut Cx<'_>) {
 		match act.as_str() {
 			#[cfg(desktop)]
 			"surface-read-aloud" if Props(node.props()).str("role") == Some("omp.turn.copy") => {
-				if let Some(answer) = read_answer(cx.doc(), node) {
-					let mut text = String::new();
-					for child in read_prose(cx.doc(), answer) {
-						if !text.is_empty() {
-							text.push_str("\n\n");
-						}
-						text.push_str(child.text());
-					}
-					text.truncate(text.trim_end().len());
-					let leading = text.len() - text.trim_start().len();
-					if leading != 0 {
-						text.drain(..leading);
-					}
-					if !text.is_empty() {
-						cx.st.out.push(Output::ReadAloud(text));
-					}
+				if let Some(answer) = read_answer(cx.doc(), node)
+					&& let Some(text) = spoken_reply(cx.doc(), answer)
+					&& !text.is_empty()
+				{
+					cx.st.out.push(Output::ReadAloud(text));
 				}
 			},
 			"toggle" => {
