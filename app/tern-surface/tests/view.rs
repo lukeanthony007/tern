@@ -15901,12 +15901,11 @@ fn empty_replies_of_requests_that_only_called_tools_keep_the_work_run_whole() {
 	assert!(!ui.has_class(pane.el("a").expect("drawn"), "sf-work"), "the answer is no run's");
 	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Thought"]);
-	pane.click(work_line(&pane, "Thought"));
-	pane.sync();
-	show_batches(&mut pane);
-	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane).len(), 4, "empty replies add no step under the thought");
+	assert_eq!(work_lines(&pane), ["Thinking", "Bash", "Bash", "Bash"], "empty replies add no step");
+	assert!(
+		pane.el("r0.k0/body").is_none_or(|body| !pane.shown(body)),
+		"tool steps remain accessible without opening their checkpoint's thinking"
+	);
 }
 
 /// A request interrupted before it answered (a model switch mid-turn, which
@@ -15922,8 +15921,10 @@ fn a_reply_interrupted_before_it_answered_keeps_the_work_run_whole() {
 		{"id": "r1.k0/head", "k": "text", "p": {"text": "Thought"}},
 		{"id": "r1.k0/body", "k": "md", "p": {"text": "Reasoning."}},
 	]});
-	let lines =
-		[vec!["Read it", "Find it", "Check it", "Grep it"], vec!["Read it", "Find it", "Thought"]];
+	let lines = [
+		vec!["Read it", "Find it", "Check it", "Grep it"],
+		vec!["Read it", "Find it", "Thinking", "Check it", "Grep it"],
+	];
 	for (kids, lines) in [json!([footer.clone()]), json!([thought, footer])]
 		.into_iter()
 		.zip(lines)
@@ -16225,12 +16226,19 @@ fn folds(pane: &Pane, id: &str) -> bool {
 		.is_none_or(|el| ui.has_class(el, "sf-work") && ui.has_class(el, "sf-folded"))
 }
 
-/// Opens the work tree and its tool batches when testing an individual step.
-/// Outer/batch collapse behavior is exercised separately, without this setup.
+/// Opens work, checkpoints and tool batches when testing an individual step.
+/// Their collapse behavior is exercised separately, without this setup.
 fn show_work(pane: &mut Pane) {
 	for head in with_class(pane, "sf-work-head") {
 		if !pane.app.ui.has_class(head, "open") {
 			pane.click(head);
+			pane.sync();
+		}
+	}
+	for checkpoint in with_class(pane, "sf-work-checkpoint") {
+		if !pane.app.ui.has_class(checkpoint, "open") && !pane.app.ui.is_exiting(checkpoint) {
+			pane.app.ui.focus(checkpoint);
+			pane.key(stencil_ui::Key::Enter);
 			pane.sync();
 		}
 	}
@@ -17569,7 +17577,7 @@ fn a_chain_opened_from_its_line_reads_as_one_rail() {
 	]);
 	show_work(&mut pane);
 	pane.pass(FOLDED_MS);
-	pane.click(work_line(&pane, "Thought for 2s"));
+	pane.click(work_line(&pane, "Thinking"));
 	pane.sync();
 	pane.pass(FOLDED_MS);
 	let [k0, k1] = ["r0.k0", "r0.k1"].map(|id| pane.el(id).expect("drawn"));
@@ -17796,7 +17804,7 @@ fn an_opened_live_thought_a_call_follows_shows_whole_until_it_ends_and_folds_to_
 	pane.pass(FOLDED_MS);
 	let ui = &pane.app.ui;
 	assert!(ui.has_class(pane.el("r0").expect("drawn"), "sf-folded"), "it folds once it ended");
-	assert_eq!(work_lines(&pane), ["Build it", "Thought for 2s"]);
+	assert_eq!(work_lines(&pane), ["Build it", "Thinking", "Test it"]);
 	assert!(pane.shown(pane.el("u").expect("the running tool remains visible")));
 }
 
@@ -18324,14 +18332,15 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	pane.click(heads[0]);
 	pane.sync();
 	pane.pass(FOLDED_MS);
-	assert_eq!(work_lines(&pane), ["Thought for 3s"], "the chained thoughts are one step");
+	assert!(work_lines(&pane).is_empty(), "the checkpoint holds the whole chain");
+	let checkpoint = with_class(&pane, "sf-work-checkpoint")[0];
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);
 		assert!(has("a", "sf-work"));
 		assert!(folds(&pane, "b"), "the chained reply folds with its step");
 		for id in ["t", "t2"] {
-			assert!(folds(&pane, id), "closed thoughts fold their calls");
+			assert!(folds(&pane, id), "the closed checkpoint holds its calls");
 		}
 		for id in ["p1", "c", "p2"] {
 			assert!(!has(id, "sf-work"), "{id} is no work");
@@ -18340,9 +18349,12 @@ fn a_chat_without_omp_roles_folds_its_work_chains_its_thoughts_and_marks_its_pro
 	// A folded step mounts its first block as a lightweight stub and the
 	// others not at all until opened; opening the step draws its replies and
 	// marks their chained thoughts.
-	pane.click(work_line(&pane, "Thought for 3s"));
+	pane.click(checkpoint);
 	pane.sync();
-	assert_eq!(work_lines(&pane), ["Thought for 3s", "Bash", "Read"]);
+	pane.pass(FOLDED_MS);
+	assert_eq!(work_lines(&pane), ["Thinking", "Bash", "Read"]);
+	pane.click(work_line(&pane, "Thinking"));
+	pane.sync();
 	{
 		let ui = &pane.app.ui;
 		let has = |id: &str, class: &str| ui.has_class(pane.el(id).expect("drawn"), class);
